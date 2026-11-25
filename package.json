@@ -1,0 +1,21 @@
+{
+  "name": "tech-accessories-ordering",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-server.js",
+    "db:init": "node scripts/init-db.js",
+    "start": "node scripts/dev-server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "mysql2": "^3.14.0",
+    "nodemailer": "^10.6.1"
+  },
+  "devDependencies": {
+    "vercel": "^66.6.0"
+  }
+}
