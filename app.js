@@ -6,7 +6,6 @@ const state = {
   csrfToken: '',
   view: 'dashboard',
   authMode: 'login',
-  authRole: 'customer',
   authNoticeType: '',
   recovery: { email: '' },
   pendingVerification: { username: '', email: '' },
@@ -17,6 +16,7 @@ const state = {
   categoryCache: [],
   customerCache: [],
   supplierCache: [],
+  pages: {},
   searchTimer: null,
   searching: false,
   searchSequence: 0,
@@ -37,19 +37,20 @@ try {
 }
 
 const navItems = [
-  { id: 'dashboard', label: 'Overview', glyph: '◈', roles: ['admin', 'customer'] },
-  { id: 'products', label: 'Products', glyph: '◇', roles: ['admin', 'customer'] },
-  { id: 'categories', label: 'Categories', glyph: '▤', roles: ['admin'] },
-  { id: 'inventory', label: 'Inventory', glyph: '▦', roles: ['admin'] },
-  { id: 'orders', label: 'Orders', glyph: '↗', roles: ['admin', 'customer'] },
-  { id: 'tracking', label: 'Order tracking', glyph: '⌁', roles: ['admin', 'customer'] },
-  { id: 'promos', label: 'Promotions', glyph: '✳', roles: ['admin'] },
+  { id: 'dashboard', label: 'Overview', glyph: '◈', roles: ['admin', 'staff', 'customer'] },
+  { id: 'products', label: 'Products', glyph: '◇', roles: ['admin', 'staff', 'customer'] },
+  { id: 'categories', label: 'Categories', glyph: '▤', roles: ['admin', 'staff'] },
+  { id: 'inventory', label: 'Inventory', glyph: '▦', roles: ['admin', 'staff'] },
+  { id: 'orders', label: 'Orders', glyph: '↗', roles: ['admin', 'staff', 'customer'] },
+  { id: 'tracking', label: 'Order tracking', glyph: '⌁', roles: ['admin', 'staff', 'customer'] },
+  { id: 'promos', label: 'Promotions', glyph: '✳', roles: ['admin', 'staff'] },
   { id: 'analytics', label: 'Sales analytics', glyph: '▥', roles: ['admin'] },
-  { id: 'admins', label: 'Administrators', glyph: '◉', roles: ['admin'] },
+  { id: 'marketing', label: 'Marketing studio', glyph: '✧', roles: ['admin'] },
+  { id: 'staff', label: 'Staff', glyph: '◉', roles: ['admin'] },
   { id: 'customers', label: 'Customers', glyph: '◎', roles: ['admin'] },
   { id: 'account-records', label: 'Account records', glyph: '◷', roles: ['admin'] },
-  { id: 'suppliers', label: 'Suppliers', glyph: '⌑', roles: ['admin'] },
-  { id: 'account', label: 'Account settings', glyph: '◌', roles: ['admin', 'customer'] }
+  { id: 'suppliers', label: 'Suppliers', glyph: '⌑', roles: ['admin', 'staff'] },
+  { id: 'account', label: 'Account settings', glyph: '◌', roles: ['admin', 'staff', 'customer'] }
 ];
 
 const resourceMeta = {
@@ -71,8 +72,8 @@ const resourceMeta = {
       { key: 'category', label: 'Category', type: 'select', options: 'categories', required: true },
       { key: 'price', label: 'Unit price (MYR)', type: 'number', min: '0', step: '0.01', required: true },
       { key: 'description', label: 'Description', type: 'textarea', full: true },
-      { key: 'image_url', label: 'Product image URL', type: 'url', full: true },
-      { key: 'active', label: 'Available to customers', type: 'checkbox', defaultValue: true }
+      { key: 'image_url', label: 'Product image URL', type: 'url', full: true, hint: 'Optional HTTPS image link. A selected upload replaces this value.' },
+      { key: 'active', label: 'Available to customers', type: 'checkbox', editOnly: true, defaultValue: true }
     ]
   },
   inventory: {
@@ -94,13 +95,13 @@ const resourceMeta = {
       { key: 'low_stock_threshold', label: 'Low-stock threshold', type: 'number', min: '0', step: '1', required: true }
     ]
   },
-  admins: {
-    title: 'Administrator accounts',
-    singular: 'administrator',
+  staff: {
+    title: 'Staff accounts',
+    singular: 'staff account',
     eyebrow: 'FR4 · Access control',
-    description: 'Manage staff profile details. Account passwords and account deletion remain under each user’s control.',
+    description: 'Create staff sign-ins for store operations. Staff cannot access administrator-only account directories or sales analytics.',
     columns: [
-      { key: 'display_name', label: 'Administrator', secondary: 'username' },
+      { key: 'display_name', label: 'Staff member', secondary: 'username' },
       { key: 'email', label: 'Email', fallback: '—' },
       { key: 'created_at', label: 'Created', format: 'date' }
     ],
@@ -108,28 +109,22 @@ const resourceMeta = {
       { key: 'display_name', label: 'Display name', required: true },
       { key: 'username', label: 'Username', required: true, maxLength: 24, hint: 'Must be unique, up to 24 characters. Use letters, numbers, periods, hyphens, or underscores.' },
       { key: 'email', label: 'Email address', type: 'email', required: true },
-      { key: 'password', label: 'Password', type: 'password', createOnly: true, hint: 'At least 8 characters, including lowercase, uppercase, a number, and a special character.' },
-      { key: 'confirm_password', label: 'Confirm password', type: 'password', createOnly: true, required: true, hint: 'Enter the same password again.' },
-      { key: 'access_code', label: 'Administrator access code', type: 'password', createOnly: true }
+      { key: 'password', label: 'Temporary password', type: 'password', createOnly: true, required: true, hint: 'At least 8 characters, including lowercase, uppercase, a number, and a special character.' },
+      { key: 'confirm_password', label: 'Confirm temporary password', type: 'password', createOnly: true, required: true, hint: 'Give the temporary password to the staff member securely; they can change it in Account settings.' }
     ]
   },
   customers: {
     title: 'Customer directory',
     singular: 'customer',
     eyebrow: 'FR5 · Customer accounts',
-    description: 'Review and maintain customer profile details. Passwords and account deletion remain under each user’s control.',
+    description: 'Review customer accounts. Customers register and manage their own sign-in details.',
+    canCreate: false,
     columns: [
       { key: 'display_name', label: 'Customer', secondary: 'username' },
       { key: 'email', label: 'Email', fallback: '—' },
       { key: 'created_at', label: 'Joined', format: 'date' }
     ],
-    fields: [
-      { key: 'display_name', label: 'Display name', required: true },
-      { key: 'username', label: 'Username', required: true, maxLength: 24, hint: 'Must be unique, up to 24 characters. Use letters, numbers, periods, hyphens, or underscores.' },
-      { key: 'email', label: 'Email address', type: 'email', required: true },
-      { key: 'password', label: 'Password', type: 'password', createOnly: true, hint: 'At least 8 characters, including lowercase, uppercase, a number, and a special character.' },
-      { key: 'confirm_password', label: 'Confirm password', type: 'password', createOnly: true, required: true, hint: 'Enter the same password again.' }
-    ]
+    fields: []
   },
   'account-records': {
     title: 'Account creation records',
@@ -314,6 +309,7 @@ function loadingMessageFor(target, eventType) {
       'account-password': 'Updating your account security',
       'account-profile': 'Saving your account details',
       resource: 'Saving workspace changes',
+      'marketing-campaign': 'Generating an AI campaign draft',
       order: 'Placing your order',
       status: 'Updating order status',
       delete: 'Removing this record',
@@ -334,7 +330,8 @@ function loadingMessageFor(target, eventType) {
     'create-order': 'Preparing your order',
     checkout: 'Preparing checkout',
     'edit-status': 'Loading order details',
-    'cancel-order': 'Updating your order'
+    'cancel-order': 'Updating your order',
+    'review-trends': 'Reviewing product sales momentum'
   };
   return actionMessages[action] || 'Connecting to the secure workspace';
 }
@@ -355,6 +352,10 @@ function dateLabel(value, includeTime = false) {
 
 function initials(name) {
   return String(name || 'N').split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase();
+}
+
+function roleLabel(role) {
+  return ({ admin: 'Administrator', staff: 'Staff', customer: 'Customer' })[role] || 'Account';
 }
 
 function showToast(message, type = 'success') {
@@ -458,7 +459,7 @@ function brandMarkup(compact = false) {
 function passwordInputMarkup(id, name, autocomplete, attributes = '') {
   const label = name === 'confirm_password'
     ? 'confirm password'
-    : name === 'access_code' ? 'administrator access code' : 'password';
+    : 'password';
   return `<div class="password-input-wrap">
     <input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" ${attributes}>
     <button class="password-toggle" type="button" data-password-target="${id}" data-label="${label}" aria-label="Press and hold to show ${label}" aria-pressed="false">
@@ -479,27 +480,20 @@ function renderAuth(message = '') {
   const description = state.authMode === 'login'
     ? 'Sign in to browse the catalogue or open your operations console.'
     : state.authMode === 'register'
-      ? 'Create a customer account or register an administrator with an access code. Verify your email before signing in.'
+      ? 'Create a customer account. Verify your email address before signing in.'
       : state.authMode === 'forgot'
         ? 'Enter the email address on your account. If it matches, we will send a one-time code.'
         : state.authMode === 'verify-email'
             ? `Enter the six-character code sent to ${escapeHtml(state.pendingVerification.email)}. It expires in 10 minutes.`
             : 'Enter the six-character code sent to your registered email address.';
   const authFields = state.authMode === 'register'
-    ? `<div class="field">
-        <label for="auth-role">Account type</label>
-        <select id="auth-role" name="role">
-          <option value="customer" ${state.authRole === 'customer' ? 'selected' : ''}>Customer</option>
-          <option value="admin" ${state.authRole === 'admin' ? 'selected' : ''}>Administrator</option>
-        </select>
-      </div>
-      <div class="field"><label for="auth-name">Display name</label><input id="auth-name" name="display_name" maxlength="100" autocomplete="name" required></div>
+    ? `<div class="field"><label for="auth-name">Display name</label><input id="auth-name" name="display_name" maxlength="100" autocomplete="name" required></div>
       <div class="field"><label for="auth-email">Email address</label><input id="auth-email" name="email" type="email" maxlength="254" autocomplete="email" required><span class="field-hint">A six-character verification code will be sent to this address.</span></div>
       <div class="field"><label for="auth-username">Username</label><input id="auth-username" name="username" maxlength="24" autocomplete="username" required><span class="field-hint">Must be unique, up to 24 characters. Use letters, numbers, periods, hyphens, or underscores.</span></div>
       <div class="field"><label for="auth-password">Password</label>${passwordInputMarkup('auth-password', 'password', 'new-password', 'minlength="8" required')}</div>
       <p class="password-hint">At least 8 characters, including at least one lowercase letter, one uppercase letter, one number, and one special character.</p>
       <div class="field"><label for="auth-confirm-password">Confirm password</label>${passwordInputMarkup('auth-confirm-password', 'confirm_password', 'new-password', 'required')}<span class="field-hint">Enter the same password again.</span></div>
-      ${state.authRole === 'admin' ? '<div class="field"><label for="admin-access-code">Administrator access code</label><input id="admin-access-code" name="access_code" type="password" autocomplete="off" required></div>' : ''}`
+      <input type="hidden" name="role" value="customer">`
     : state.authMode === 'login'
       ? `<div class="field"><label for="auth-username">Username</label><input id="auth-username" name="username" maxlength="24" autocomplete="username" required></div>
          <div class="field"><label for="auth-password">Password</label>${passwordInputMarkup('auth-password', 'password', 'current-password', 'required')}</div>`
@@ -544,7 +538,7 @@ function renderAuth(message = '') {
       </form>
       ${authActions}
       ${!recovering ? '<div class="security-note"><span class="security-dot"></span> Passwords are protected with a salted, one-way hash.</div>' : ''}
-      <p class="auth-footnote">Account credentials are validated by the application server. Do not share your password or administrator access code.</p>
+      <p class="auth-footnote">Account credentials are validated by the application server. Do not share your password or verification code.</p>
     </div>
   </section>`;
 }
@@ -600,7 +594,7 @@ function renderShell() {
       </nav>
       <div class="sidebar-foot">
         <div class="profile-line"><div class="avatar">${escapeHtml(initials(state.user.display_name))}</div>
-          <div class="profile-copy"><div class="profile-name">${escapeHtml(state.user.display_name)}</div><div class="profile-role">${state.user.role === 'admin' ? 'Administrator' : 'Customer'}</div></div>
+          <div class="profile-copy"><div class="profile-name">${escapeHtml(state.user.display_name)}</div><div class="profile-role">${roleLabel(state.user.role)}</div></div>
           <button type="button" class="signout-button" data-action="logout" aria-label="Sign out">Exit</button>
         </div>
       </div>
@@ -609,7 +603,7 @@ function renderShell() {
       <header class="topbar">
         <div class="topbar-tools">
           <button class="mobile-menu" type="button" data-action="toggle-menu" aria-label="Open navigation">☰</button>
-          <div><div class="topbar-context">NORTHSTAR · FIELD OPERATIONS</div><div class="topbar-title">${state.user.role === 'admin' ? 'Operations console' : 'Customer workspace'}</div></div>
+          <div><div class="topbar-context">NORTHSTAR · FIELD OPERATIONS</div><div class="topbar-title">${state.user.role === 'customer' ? 'Customer workspace' : 'Operations console'}</div></div>
         </div>
         <div class="topbar-actions">${themeToggleMarkup()}<div class="system-status"><span class="status-light"></span> Secure session <span aria-hidden="true">·</span> <time id="live-clock" aria-label="Current local time"></time></div></div>
       </header>
@@ -645,12 +639,12 @@ function currentTitle() {
 
 async function renderDashboard() {
   const target = document.getElementById('page-content');
-  if (state.user.role === 'admin') {
+  if (state.user.role !== 'customer') {
     const [orders, stock] = await Promise.all([api('orders'), api('inventory')]);
     const lowStock = stock.filter((item) => Number(item.quantity) <= Number(item.low_stock_threshold));
     const recent = orders.slice(0, 6);
     const activeOrders = orders.filter((order) => ['pending', 'processing', 'shipped'].includes(order.status));
-    target.innerHTML = `${pageHeading('Operations overview', `Good ${new Date().getHours() < 12 ? 'morning' : 'day'}, ${state.user.display_name.split(' ')[0]}.`, 'Your order flow, fulfilment, and stock signals at a glance.', '<button class="button button-secondary" type="button" data-view="analytics">Sales analytics</button><button class="button button-primary" type="button" data-view="products">Manage catalogue <span aria-hidden="true">→</span></button>')}
+    target.innerHTML = `${pageHeading('Operations overview', `Good ${new Date().getHours() < 12 ? 'morning' : 'day'}, ${state.user.display_name.split(' ')[0]}.`, 'Your order flow, fulfilment, and stock signals at a glance.', `${state.user.role === 'admin' ? '<button class="button button-secondary" type="button" data-view="analytics">Sales analytics</button>' : ''}<button class="button button-primary" type="button" data-view="products">Manage catalogue <span aria-hidden="true">→</span></button>`)}
       <section class="metric-grid" aria-label="Operations summary">
         ${metric('Orders received', orders.length, 'All customer orders')}
         ${metric('Active orders', activeOrders.length, 'Pending, preparing, or shipping')}
@@ -687,8 +681,11 @@ function productCard(product, compact = false) {
   const threshold = Number(product.low_stock_threshold ?? 5);
   const outOfStock = stock <= 0;
   const lowStock = !outOfStock && stock <= threshold;
+  const imageUrl = safeImageUrl(product.image_url);
   return `<article class="product-card ${outOfStock ? 'is-out-of-stock' : ''}">
-    <div class="product-art" aria-hidden="true"><span class="product-glyph">${escapeHtml(glyphs[product.category] || '◇')}</span></div>
+    <div class="product-art ${imageUrl ? 'has-product-image' : ''}" aria-hidden="true">${imageUrl
+      ? `<img class="product-image" src="${escapeHtml(imageUrl)}" alt="" loading="lazy" decoding="async">`
+      : `<span class="product-glyph">${escapeHtml(glyphs[product.category] || '◇')}</span>`}</div>
     <div class="product-category">${escapeHtml(product.category)}</div>
     <h3 class="product-title">${escapeHtml(product.name)}</h3>
     <p class="product-description">${escapeHtml(product.description || 'Reliable everyday technology, selected for your setup.')}</p>
@@ -701,16 +698,46 @@ function productCard(product, compact = false) {
   </article>`;
 }
 
+function safeImageUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value, location.origin);
+    return url.protocol === 'https:' || url.origin === location.origin ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function fileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('The selected image could not be read.'));
+        return;
+      }
+      const separator = reader.result.indexOf(',');
+      if (separator < 0) {
+        reject(new Error('The selected image could not be encoded.'));
+        return;
+      }
+      resolve(reader.result.slice(separator + 1));
+    };
+    reader.onerror = () => reject(new Error('The selected image could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function renderProducts() {
-  const isAdmin = state.user.role === 'admin';
+  const isOperator = state.user.role !== 'customer';
   const target = document.getElementById('page-content');
   const searchSequence = state.searchSequence;
-  const actions = isAdmin
+  const actions = isOperator
     ? '<button class="button button-primary" type="button" data-action="create" data-resource="products">＋ Add product</button>'
     : `<button class="button button-primary" type="button" data-action="checkout" ${state.cart.size ? '' : 'disabled'}>Review cart <span class="cart-count">${cartCount()}</span></button>`;
   const [products, inventory] = await Promise.all([
     api(`products?q=${encodeURIComponent(searchValue())}`),
-    isAdmin ? api('inventory') : Promise.resolve([])
+    isOperator ? api('inventory') : Promise.resolve([])
   ]);
   if (searchSequence !== state.searchSequence || state.view !== 'products') return;
   state.productCache = products;
@@ -718,17 +745,18 @@ async function renderProducts() {
     quantity: item.quantity,
     threshold: item.low_stock_threshold
   }]));
-  const heading = pageHeading('FR1 · Product management', isAdmin ? 'Products' : 'The catalogue', isAdmin
+  const page = paginateRows('products', products);
+  const heading = pageHeading('FR1 · Product management', isOperator ? 'Products' : 'The catalogue', isOperator
     ? 'Create, update, search, or retire the products offered in your store.'
     : 'Browse the current selection and add your picks to a secure order.', actions);
   const resultMarkup = products.length
-    ? isAdmin
-      ? renderTable('products', products, resourceMeta.products.columns, stockByProduct)
-      : `<div class="product-grid">${products.map((product) => productCard(product)).join('')}</div>`
-    : emptyState(isAdmin ? 'No products found' : 'No products match', 'Try a different product name or category.');
-  const resultCount = `${products.length} ${isAdmin ? 'records' : 'items'}`;
+    ? isOperator
+      ? `${renderTable('products', page.rows, resourceMeta.products.columns, stockByProduct)}${page.controls}`
+      : `<div class="product-grid">${page.rows.map((product) => productCard(product)).join('')}</div>${page.controls}`
+    : emptyState(isOperator ? 'No products found' : 'No products match', 'Try a different product name or category.');
+  const resultCount = `${products.length} ${isOperator ? 'records' : 'items'}`;
   if (updateSearchResults(target, resultMarkup, resultCount)) return;
-  if (!isAdmin) {
+  if (!isOperator) {
     target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search products, SKUs, or categories" aria-label="Search products"></label><span id="search-result-count" class="result-count">${resultCount}</span></div>
       <div id="search-results">${resultMarkup}</div>`;
     return;
@@ -751,12 +779,47 @@ function searchValue() {
   return searchText;
 }
 
+function paginationMarkup(key, page, pageCount) {
+  if (pageCount <= 1) return '';
+  const pageNumbers = [...new Set([1, pageCount, ...Array.from({ length: 5 }, (_, index) => page - 2 + index)
+    .filter((number) => number > 1 && number < pageCount)])].sort((left, right) => left - right);
+  let previousPage = 0;
+  const numberButtons = pageNumbers.map((number) => {
+    const gap = number - previousPage > 1 ? '<span class="pagination-ellipsis" aria-hidden="true">…</span>' : '';
+    previousPage = number;
+    return `${gap}<button class="pagination-number" type="button" data-page-number="${number}" data-page-key="${key}" aria-label="Page ${number}" ${number === page ? 'aria-current="page"' : ''}>${number}</button>`;
+  }).join('');
+  return `<nav class="pagination" aria-label="Page navigation" data-page-count="${pageCount}">
+    <button class="button button-secondary button-small" type="button" data-page-action="first" data-page-key="${key}" ${page === 1 ? 'disabled' : ''}>First</button>
+    <button class="button button-secondary button-small" type="button" data-page-action="previous" data-page-key="${key}" ${page === 1 ? 'disabled' : ''}>Previous</button>
+    <div class="pagination-numbers">${numberButtons}</div>
+    <label class="pagination-selector">Page <select data-page-selector="${key}" aria-label="Select page">${Array.from({ length: pageCount }, (_, index) => `<option value="${index + 1}" ${index + 1 === page ? 'selected' : ''}>${index + 1}</option>`).join('')}</select> of ${pageCount}</label>
+    <button class="button button-secondary button-small" type="button" data-page-action="next" data-page-key="${key}" ${page === pageCount ? 'disabled' : ''}>Next</button>
+    <button class="button button-secondary button-small" type="button" data-page-action="last" data-page-key="${key}" ${page === pageCount ? 'disabled' : ''}>Last</button>
+  </nav>`;
+}
+
+function paginateRows(key, rows) {
+  const pageCount = Math.max(1, Math.ceil(rows.length / 10));
+  const page = Math.min(Math.max(Number(state.pages[key]) || 1, 1), pageCount);
+  state.pages[key] = page;
+  const offset = (page - 1) * 10;
+  return {
+    rows: rows.slice(offset, offset + 10),
+    controls: paginationMarkup(key, page, pageCount),
+    page,
+    pageCount
+  };
+}
+
 function cartCount() {
   return [...state.cart.values()].reduce((total, quantity) => total + quantity, 0);
 }
 
 function renderTable(resource, rows, columns, stockByProduct = new Map()) {
-  const isAdmin = state.user.role === 'admin';
+  const isOperator = state.user.role !== 'customer';
+  const userResource = ['staff', 'customers'].includes(resource);
+  const hasActions = isOperator && !userResource;
   const tableRows = rows.map((row) => {
     const cells = columns.map((column) => {
       let raw = row[column.key];
@@ -767,7 +830,7 @@ function renderTable(resource, rows, columns, stockByProduct = new Map()) {
       }
       if (column.format === 'money') raw = money(raw);
       if (column.format === 'date') raw = dateLabel(raw);
-      if (column.format === 'role') raw = raw === 'admin' ? 'Administrator' : 'Customer';
+      if (column.format === 'role') raw = roleLabel(raw);
       if (column.format === 'stock') {
         const low = resource === 'inventory'
           ? Number(row.quantity) <= Number(row.low_stock_threshold)
@@ -790,13 +853,12 @@ function renderTable(resource, rows, columns, stockByProduct = new Map()) {
       }
       return `<td>${escapeHtml(raw || column.fallback || '—')}</td>`;
     }).join('');
-    const userResource = ['admins', 'customers'].includes(resource);
-    const actions = isAdmin
-      ? `<td><div class="table-actions">${resource !== 'account-records' ? `<button class="button button-secondary button-small" type="button" data-action="edit" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Edit</button>` : ''}${!userResource ? `<button class="button button-danger button-small" type="button" data-action="delete" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Delete</button>` : ''}</div></td>`
+    const actions = hasActions
+      ? `<td><div class="table-actions">${resource !== 'account-records' ? `<button class="button button-secondary button-small" type="button" data-action="edit" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Edit</button>` : ''}<button class="button button-danger button-small" type="button" data-action="delete" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Delete</button></div></td>`
       : '';
     return `<tr>${cells}${actions}</tr>`;
   }).join('');
-  return `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((column) => `<th scope="col">${escapeHtml(column.label)}</th>`).join('')}${isAdmin ? '<th scope="col" class="actions-heading">Actions</th>' : ''}</tr></thead><tbody>${tableRows}</tbody></table></div></div>`;
+  return `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((column) => `<th scope="col">${escapeHtml(column.label)}</th>`).join('')}${hasActions ? '<th scope="col" class="actions-heading">Actions</th>' : ''}</tr></thead><tbody>${tableRows}</tbody></table></div></div>`;
 }
 
 async function renderResource(resource) {
@@ -810,7 +872,8 @@ async function renderResource(resource) {
   if (resource === 'inventory') state.supplierCache = await api('suppliers');
   if (searchSequence !== state.searchSequence || state.view !== resource) return;
   if (resource === 'customers') state.customerCache = rows;
-  const resultMarkup = rows.length ? renderTable(resource, rows, meta.columns) : emptyState(`No ${meta.singular} records`, meta.canCreate === false ? 'No account creation records match your search.' : `Create a ${meta.singular} or adjust your search.`, meta.canCreate === false ? '' : `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`);
+  const page = paginateRows(resource, rows);
+  const resultMarkup = rows.length ? `${renderTable(resource, page.rows, meta.columns)}${page.controls}` : emptyState(`No ${meta.singular} records`, meta.canCreate === false ? 'No account creation records match your search.' : `Create a ${meta.singular} or adjust your search.`, meta.canCreate === false ? '' : `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`);
   const resultCount = `${rows.length} records`;
   if (updateSearchResults(target, resultMarkup, resultCount)) return;
   target.innerHTML = `${pageHeading(meta.eyebrow, meta.title, meta.description, headingActions)}
@@ -821,33 +884,35 @@ async function renderResource(resource) {
 async function renderOrders() {
   const target = document.getElementById('page-content');
   const searchSequence = state.searchSequence;
+  const isOperator = state.user.role !== 'customer';
   const isAdmin = state.user.role === 'admin';
   const rows = await api(`orders?q=${encodeURIComponent(searchValue())}`);
   if (searchSequence !== state.searchSequence || state.view !== 'orders') return;
-  const heading = pageHeading(isAdmin ? 'FR3 · Fulfilment' : 'Your purchases', 'Orders', isAdmin
+  const page = paginateRows('orders', rows);
+  const heading = pageHeading(isOperator ? 'FR3 · Fulfilment' : 'Your purchases', 'Orders', isOperator
     ? 'Review incoming orders, update fulfilment status, and keep the order trail current.'
     : 'Review your purchases, follow the delivery journey, or cancel an order while it is pending.',
   isAdmin ? '<button class="button button-primary" type="button" data-action="create-order">＋ Create order</button>' : '');
   const columns = [
     { key: 'tracking_number', label: 'Tracking' },
-    ...(isAdmin ? [{ key: 'customer_name', label: 'Customer', secondary: 'customer_username' }] : []),
+    ...(isOperator ? [{ key: 'customer_name', label: 'Customer', secondary: 'customer_username' }] : []),
     { key: 'items_summary', label: 'Order items' },
     { key: 'total', label: 'Total', format: 'money' },
     { key: 'status', label: 'Status' },
     { key: 'created_at', label: 'Placed', format: 'date' }
   ];
   const table = rows.length ? `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('')}<th class="actions-heading">Actions</th></tr></thead><tbody>
-      ${rows.map((order) => `<tr><td><span class="primary-cell">${escapeHtml(order.tracking_number)}</span></td>${isAdmin ? `<td><div class="primary-cell">${escapeHtml(order.customer_name)}</div><div class="secondary-cell">${escapeHtml(order.customer_username)}</div></td>` : ''}<td>${escapeHtml(order.items_summary || 'Tech accessories')}</td><td class="primary-cell">${escapeHtml(money(order.total))}</td><td>${statusPill(order.status)}</td><td>${escapeHtml(dateLabel(order.created_at))}</td><td><div class="table-actions"><button class="button button-secondary button-small" type="button" data-action="track" data-tracking="${escapeHtml(order.tracking_number)}">Details</button>${isAdmin && !['delivered', 'cancelled'].includes(order.status) ? `<button class="button button-secondary button-small" type="button" data-action="edit-status" data-id="${escapeHtml(order.id)}" data-status="${escapeHtml(order.status)}">Update</button>` : ''}${!isAdmin && order.status === 'pending' ? `<button class="button button-danger button-small" type="button" data-action="cancel-order" data-id="${escapeHtml(order.id)}">Cancel</button>` : ''}${isAdmin ? `<button class="button button-danger button-small" type="button" data-action="delete-order" data-id="${escapeHtml(order.id)}">Delete</button>` : ''}</div></td></tr>`).join('')}
-    </tbody></table></div></div>` : emptyState('No orders found', isAdmin ? 'Customer orders will appear here as soon as they are placed.' : 'Your placed orders will be listed here.');
+      ${page.rows.map((order) => `<tr><td><span class="primary-cell">${escapeHtml(order.tracking_number)}</span></td>${isOperator ? `<td><div class="primary-cell">${escapeHtml(order.customer_name)}</div><div class="secondary-cell">${escapeHtml(order.customer_username)}</div></td>` : ''}<td>${escapeHtml(order.items_summary || 'Tech accessories')}</td><td class="primary-cell">${escapeHtml(money(order.total))}</td><td>${statusPill(order.status)}</td><td>${escapeHtml(dateLabel(order.created_at))}</td><td><div class="table-actions"><button class="button button-secondary button-small" type="button" data-action="track" data-tracking="${escapeHtml(order.tracking_number)}">Details</button>${isOperator && !['delivered', 'cancelled'].includes(order.status) ? `<button class="button button-secondary button-small" type="button" data-action="edit-status" data-id="${escapeHtml(order.id)}" data-status="${escapeHtml(order.status)}">Update</button>` : ''}${!isOperator && order.status === 'pending' ? `<button class="button button-danger button-small" type="button" data-action="cancel-order" data-id="${escapeHtml(order.id)}">Cancel</button>` : ''}${isAdmin ? `<button class="button button-danger button-small" type="button" data-action="delete-order" data-id="${escapeHtml(order.id)}">Delete</button>` : ''}</div></td></tr>`).join('')}
+    </tbody></table></div></div>${page.controls}` : emptyState('No orders found', isOperator ? 'Customer orders will appear here as soon as they are placed.' : 'Your placed orders will be listed here.');
   const resultCount = `${rows.length} orders`;
   if (updateSearchResults(target, table, resultCount)) return;
-  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search by tracking number${isAdmin ? ', customer, or status' : ''}" aria-label="Search orders"></label><span id="search-result-count" class="result-count">${resultCount}</span></div><div id="search-results">${table}</div>`;
+  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search by tracking number${isOperator ? ', customer, or status' : ''}" aria-label="Search orders"></label><span id="search-result-count" class="result-count">${resultCount}</span></div><div id="search-results">${table}</div>`;
 }
 
 async function renderTracking(initialNumber = '') {
   const target = document.getElementById('page-content');
-  const isAdmin = state.user.role === 'admin';
-  target.innerHTML = `${pageHeading('FR7 · Live fulfilment', 'Order tracking', isAdmin
+  const isOperator = state.user.role !== 'customer';
+  target.innerHTML = `${pageHeading('FR7 · Live fulfilment', 'Order tracking', isOperator
     ? 'Look up an order by tracking reference and review its status history.'
     : 'Follow your order from confirmation to delivery using its tracking reference.', '')}
     <form class="tracking-search" data-form="tracking"><input name="tracking_number" maxlength="32" value="${escapeHtml(initialNumber)}" placeholder="Enter tracking reference (e.g. TA-…)" aria-label="Tracking reference" required><button class="button button-primary" type="submit">Track order</button></form>
@@ -891,6 +956,44 @@ async function renderAnalytics() {
       <article class="panel"><div class="panel-header"><div><h2 class="panel-title">Best sellers</h2><p class="panel-kicker">Product units sold</p></div></div><div class="panel-body"><div class="product-rank-list">${(stats.top_products || []).length ? stats.top_products.map((item, index) => `<div class="rank-row"><div class="rank-number">0${index + 1}</div><div><div class="rank-name">${escapeHtml(item.product_name)}</div><div class="rank-units">${escapeHtml(money(item.sales))} revenue</div></div><div class="rank-units">${escapeHtml(item.units)} units</div></div>`).join('') : '<span class="field-hint">No sales recorded yet.</span>'}</div></div></article>
     </section>
     <article class="panel panel-spaced"><div class="panel-header"><div><h2 class="panel-title">Recent activity</h2><p class="panel-kicker">Latest orders across the store</p></div></div><div class="recent-list">${(stats.recent_orders || []).length ? stats.recent_orders.map((order) => `<div class="recent-row"><div><div class="recent-customer">${escapeHtml(order.customer_name)}</div><div class="recent-reference">${escapeHtml(order.tracking_number)} · ${escapeHtml(dateLabel(order.created_at))}</div></div>${statusPill(order.status)}<div class="recent-total">${escapeHtml(money(order.total))}</div></div>`).join('') : emptyState('No sales activity', 'Orders will populate this dashboard.')}</div></article>`;
+}
+
+async function renderMarketing() {
+  const target = document.getElementById('page-content');
+  const result = await api('marketing/trends');
+  const products = result.products || [];
+  const trendLabels = { hot: 'Hot', rising: 'Rising', steady: 'Steady', cooling: 'Cooling' };
+  const trendRows = products.length
+    ? `<div class="marketing-trend-list">${products.map((product) => `<article class="marketing-trend-row">
+        <div class="rank-number">${String(product.rank).padStart(2, '0')}</div>
+        <div class="marketing-trend-copy"><strong>${escapeHtml(product.name)}</strong><span>${escapeHtml(product.category)} · ${escapeHtml(product.units_30d)} sold in 30 days · ${escapeHtml(product.units_previous_30d)} in prior 30 days</span>
+          <div class="marketing-trend-meta"><span class="trend-badge trend-${escapeHtml(product.trend)}">${escapeHtml(trendLabels[product.trend] || 'Trending')}</span><span>${escapeHtml(money(product.sales_30d))} recent sales</span></div>
+          <p class="marketing-ai-angle" data-ai-angle="${escapeHtml(product.id)}" hidden></p>
+        </div>
+      </article>`).join('')}</div>`
+    : '<div class="empty-state"><div class="empty-mark">✧</div><h2>No recent product trends</h2><p>Non-cancelled order activity from the last 90 days will appear here.</p></div>';
+  target.innerHTML = `${pageHeading('FR10 · Marketing intelligence', 'Marketing studio', 'Create evidence-based campaign drafts and review products gaining sales momentum.', '<button class="button button-secondary" type="button" data-action="refresh">Refresh sales signals</button>')}
+    <section class="dashboard-grid marketing-grid">
+      <article class="panel">
+        <div class="panel-header"><div><h2 class="panel-title">AI campaign draft</h2><p class="panel-kicker">OpenAI generates copy from product details and aggregate sales only.</p></div></div>
+        <div class="panel-body">
+          <form class="form-stack" data-form="marketing-campaign">
+            <div class="field"><label for="marketing-goal">Campaign goal</label><select id="marketing-goal" name="goal" required>
+              <option value="best_sellers">Promote current best sellers</option>
+              <option value="new_arrivals">Introduce newly added products</option>
+              <option value="catalogue_awareness">Grow catalogue awareness</option>
+            </select></div>
+            <p class="field-hint">Customer names, emails, addresses, and order-level details are never sent to the AI provider.</p>
+            <button class="button button-primary" type="submit">Generate campaign copy</button>
+          </form>
+          <div id="campaign-copy-result" class="campaign-copy-result" aria-live="polite"></div>
+        </div>
+      </article>
+      <article class="panel">
+        <div class="panel-header"><div><h2 class="panel-title">Hot & trending products</h2><p class="panel-kicker">Ranked from recent units sold versus the previous 30 days.</p></div><button class="button button-secondary button-small" type="button" data-action="review-trends" ${products.some((product) => product.units_30d > 0) ? '' : 'disabled'}>AI review</button></div>
+        <div class="panel-body"><p class="field-hint">Sales determine the ranking; AI adds a campaign angle without changing the measured order.</p>${trendRows}<div id="trend-review-status" class="trend-review-status" aria-live="polite"></div></div>
+      </article>
+    </section>`;
 }
 
 function renderAccount() {
@@ -958,6 +1061,7 @@ async function loadView() {
     if (state.view === 'orders') return await renderOrders();
     if (state.view === 'tracking') return await renderTracking();
     if (state.view === 'analytics') return await renderAnalytics();
+    if (state.view === 'marketing') return await renderMarketing();
     if (state.view === 'account') return renderAccount();
     if (resourceMeta[state.view]) return await renderResource(state.view);
     renderNotFound();
@@ -1012,6 +1116,16 @@ function fieldMarkup(field, value, mode) {
   return `<div class="field ${full}"><label for="${id}">${escapeHtml(field.label)}</label><input id="${id}" name="${field.key}" type="${type}" value="${escapeHtml(escapedValue)}" ${field.maxLength ? `maxlength="${field.maxLength}"` : ''} ${field.min ? `min="${field.min}"` : ''} ${field.step ? `step="${field.step}"` : ''} ${required}>${hint}</div>`;
 }
 
+function productImageUploadMarkup(value) {
+  const imageUrl = safeImageUrl(value);
+  return `<div class="field full"><label for="product-image-file">Upload product image</label>
+    <input id="product-image-file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" aria-describedby="product-image-hint product-image-upload-status">
+    <span id="product-image-hint" class="field-hint">JPEG, PNG, or WebP up to 3 MiB. Uploaded images are public product assets; a new upload replaces the image URL above.</span>
+    <span id="product-image-upload-status" class="field-hint" role="status" aria-live="polite"></span>
+    ${imageUrl ? `<img class="product-image-preview" src="${escapeHtml(imageUrl)}" alt="Current product image" loading="lazy">` : ''}
+  </div>`;
+}
+
 async function openResourceModal(resource, id = '') {
   const meta = resourceMeta[resource];
   let record = {};
@@ -1022,8 +1136,9 @@ async function openResourceModal(resource, id = '') {
   if (resource === 'products') state.categoryCache = await api('categories');
   const mode = id ? 'edit' : 'create';
   const fields = meta.fields.map((field) => fieldMarkup(field, record[field.key], mode)).filter(Boolean).join('');
+  const productImageUpload = resource === 'products' ? productImageUploadMarkup(record.image_url) : '';
   showModal(`<div class="modal-header"><div><div class="eyebrow">${id ? 'Update record' : 'New record'}</div><h2>${id ? 'Edit' : 'Add'} ${escapeHtml(meta.singular)}</h2></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close dialog">×</button></div>
-    <div class="modal-body"><form data-form="resource" data-resource="${resource}" data-id="${escapeHtml(id)}"><div class="form-grid">${fields}</div><div class="modal-footer"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Create'} ${escapeHtml(meta.singular)}</button></div></form></div>`);
+    <div class="modal-body"><form data-form="resource" data-resource="${resource}" data-id="${escapeHtml(id)}"><div class="form-grid">${fields}${productImageUpload}</div><div class="modal-footer"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Create'} ${escapeHtml(meta.singular)}</button></div></form></div>`);
 }
 
 function showModal(content) {
@@ -1117,6 +1232,18 @@ function confirmDeleteOrder(id) {
 }
 
 async function handleClick(event) {
+  const pageControl = event.target.closest('[data-page-number],[data-page-action]');
+  if (pageControl) {
+    const key = pageControl.dataset.pageKey;
+    const currentPage = Number(state.pages[key]) || 1;
+    const pageCount = Number(pageControl.closest('.pagination')?.dataset.pageCount) || 1;
+    const requestedPage = pageControl.dataset.pageNumber
+      ? Number(pageControl.dataset.pageNumber)
+      : ({ first: 1, previous: currentPage - 1, next: currentPage + 1, last: pageCount })[pageControl.dataset.pageAction];
+    state.pages[key] = Math.min(Math.max(requestedPage, 1), pageCount);
+    await loadView();
+    return;
+  }
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) {
     state.view = viewButton.dataset.view;
@@ -1241,10 +1368,28 @@ async function handleClick(event) {
       renderAuth();
     }
     if (action === 'refresh') await loadView();
+    if (action === 'review-trends') {
+      button.disabled = true;
+      button.textContent = 'Reviewing...';
+      const result = await api('marketing/trends-review', { method: 'POST', body: {} });
+      for (const review of result.reviews) {
+        const angle = [...document.querySelectorAll('[data-ai-angle]')]
+          .find((item) => item.dataset.aiAngle === review.product_id);
+        if (angle) {
+          angle.textContent = `AI marketing angle: ${review.angle}`;
+          angle.hidden = false;
+        }
+      }
+      button.disabled = false;
+      button.textContent = 'Review again';
+      showToast('AI product trend review is ready.');
+      return;
+    }
   } catch (error) {
     showToast(error.message, 'error');
     button.disabled = false;
     if (action === 'logout') button.textContent = 'Exit';
+    if (action === 'review-trends') button.textContent = 'AI review';
   }
 }
 
@@ -1272,7 +1417,7 @@ async function handleSubmit(event) {
           form.elements.namedItem('confirm_password').focus();
           return;
         }
-        values.role = values.role || state.authRole;
+        values.role = 'customer';
       }
       const result = await api(endpoint, { method: 'POST', body: values });
       if (mode === 'register') {
@@ -1362,6 +1507,18 @@ async function handleSubmit(event) {
       renderAuth('Your account has been deleted.');
       return;
     }
+    if (form.dataset.form === 'marketing-campaign') {
+      const result = await api('marketing/campaign', { method: 'POST', body: { goal: values.goal } });
+      document.getElementById('campaign-copy-result').innerHTML = `<article class="campaign-draft">
+        <p class="eyebrow">AI-generated draft · Review before publishing</p>
+        <h3>${escapeHtml(result.title)}</h3>
+        <strong>${escapeHtml(result.headline)}</strong>
+        <p>${escapeHtml(result.body)}</p>
+        <p class="campaign-cta">${escapeHtml(result.call_to_action)}</p>
+      </article>`;
+      showToast('Campaign copy generated. Review it before publishing.');
+      return;
+    }
     if (form.dataset.form === 'resource') {
       const resource = form.dataset.resource;
       const id = form.dataset.id;
@@ -1372,7 +1529,42 @@ async function handleSubmit(event) {
         else if (input?.tagName === 'SELECT' && ['active'].includes(key)) body[key] = value === '1';
         else body[key] = value;
       }
-      await api(id ? `${resource}/${encodeURIComponent(id)}` : resource, { method: id ? 'PUT' : 'POST', body });
+      let uploadedImage = null;
+      if (resource === 'products') {
+        const imageField = form.querySelector('#product-image-file');
+        const imageFile = imageField?.files?.[0];
+        if (imageFile) {
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(imageFile.type)) {
+            markInvalidField(imageField);
+            throw new Error('Choose a JPEG, PNG, or WebP product image.');
+          }
+          if (imageFile.size > 3 * 1024 * 1024) {
+            markInvalidField(imageField);
+            throw new Error('Product images must be 3 MiB or smaller.');
+          }
+          const status = document.getElementById('product-image-upload-status');
+          if (status) status.textContent = 'Uploading image...';
+          uploadedImage = await api('product-images', {
+            method: 'POST',
+            body: { content_type: imageFile.type, data: await fileAsBase64(imageFile) }
+          });
+          body.image_url = uploadedImage.url;
+          if (status) status.textContent = 'Image uploaded. Saving product...';
+        }
+      }
+      try {
+        await api(id ? `${resource}/${encodeURIComponent(id)}` : resource, { method: id ? 'PUT' : 'POST', body });
+      } catch (error) {
+        if (uploadedImage?.pathname) {
+          try {
+            await api('product-images', { method: 'DELETE', body: { pathname: uploadedImage.pathname } });
+          } catch (cleanupError) {
+            console.error('Unable to remove the uploaded image after a failed product save:', cleanupError.name || 'unknown error');
+            throw new Error('The product save failed and the uploaded image could not be removed. Contact an administrator before retrying.');
+          }
+        }
+        throw error;
+      }
       closeModal();
       showToast(`Successfully ${id ? 'updated' : 'created'} ${resourceMeta[resource].singular}.`);
       await loadView();
@@ -1506,6 +1698,7 @@ function handleInput(event) {
   }
   if (event.target.id !== 'search-input') return;
   searchText = event.target.value;
+  state.pages[state.view] = 1;
   state.searching = true;
   state.searchSequence += 1;
   const searchSequence = state.searchSequence;
@@ -1519,11 +1712,18 @@ function handleInput(event) {
 }
 
 function handleChange(event) {
-  if (event.target.id === 'auth-role') {
-    state.authRole = event.target.value;
-    renderAuth();
+  if (event.target.matches('[data-page-selector]')) {
+    state.pages[event.target.dataset.pageSelector] = Number(event.target.value) || 1;
+    void loadView();
   }
   if (event.target.matches('.order-product-select')) updateOrderEstimate();
+  if (event.target.id === 'product-image-file') {
+    const file = event.target.files?.[0];
+    const status = document.getElementById('product-image-upload-status');
+    event.target.classList.remove('is-invalid');
+    event.target.removeAttribute('aria-invalid');
+    if (status) status.textContent = file ? `${file.name} selected.` : '';
+  }
 }
 
 function revealPassword(button) {
@@ -1591,6 +1791,24 @@ document.addEventListener('input', (event) => {
 });
 document.addEventListener('invalid', (event) => markInvalidField(event.target), true);
 document.addEventListener('change', handleChange);
+document.addEventListener('error', (event) => {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement)) return;
+  if (image.classList.contains('product-image')) {
+    const art = image.closest('.product-art');
+    const card = image.closest('.product-card');
+    image.remove();
+    art?.classList.remove('has-product-image');
+    if (art && !art.querySelector('.product-image-fallback')) {
+      const category = card?.querySelector('.product-category')?.textContent || '';
+      const glyphs = { Power: 'ϟ', Audio: '♫', Cables: '⌁', Adapters: '⊞', Cases: '◇' };
+      art.insertAdjacentHTML('beforeend', `<span class="product-glyph product-image-fallback">${escapeHtml(glyphs[category] || '◇')}</span>`);
+    }
+  } else if (image.classList.contains('product-image-preview')) {
+    image.hidden = true;
+    image.alt = 'Current product image could not be loaded.';
+  }
+}, true);
 document.addEventListener('click', (event) => {
   if (event.target.id === 'modal-backdrop') closeModal();
 });

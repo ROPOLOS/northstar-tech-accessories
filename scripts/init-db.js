@@ -22,7 +22,7 @@ async function initialize() {
         username VARCHAR(24) NOT NULL UNIQUE,
         display_name VARCHAR(100) NOT NULL,
         email VARCHAR(254) NULL,
-        role ENUM('admin','customer') NOT NULL,
+        role ENUM('admin','staff','customer') NOT NULL,
         password_hash CHAR(128) NOT NULL,
         password_salt CHAR(32) NOT NULL,
         email_verified_at DATETIME NULL,
@@ -35,7 +35,7 @@ async function initialize() {
         id CHAR(36) PRIMARY KEY,
         user_id CHAR(36) NOT NULL UNIQUE,
         username VARCHAR(24) NOT NULL,
-        role ENUM('admin','customer') NOT NULL,
+        role ENUM('admin','staff','customer') NOT NULL,
         account_created_at DATETIME NOT NULL,
         INDEX (account_created_at),
         CONSTRAINT fk_account_creation_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -170,6 +170,16 @@ async function initialize() {
       ) ENGINE=InnoDB`
     ];
     for (const statement of schema) await connection.query(statement);
+    for (const table of ['users', 'account_creation_records']) {
+      const [roleColumn] = await connection.execute(
+        `SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = 'role'`,
+        [database, table]
+      );
+      if (!roleColumn[0]?.COLUMN_TYPE.includes("'staff'")) {
+        await connection.query(`ALTER TABLE ${table} MODIFY role ENUM('admin','staff','customer') NOT NULL`);
+      }
+    }
     const [minimumSpendColumn] = await connection.execute(
       `SELECT COLUMN_NAME FROM information_schema.COLUMNS
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'promo_codes' AND COLUMN_NAME = 'minimum_spend'`,
@@ -272,7 +282,7 @@ async function initialize() {
         [require('crypto').randomUUID(), row.category]
       );
     }
-    console.log('Database schema is ready. Register an administrator using the configured ADMIN_ACCESS_CODE.');
+    console.log('Database schema is ready. Use the one-time administrator bootstrap command if no administrator exists.');
   } finally {
     await connection.end();
   }

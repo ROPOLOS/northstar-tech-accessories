@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const { promisify } = require('util');
+const { del: deleteBlob, put: putBlob } = require('@vercel/blob');
 const { getPool } = require('../lib/db');
 
 const pbkdf2 = promisify(crypto.pbkdf2);
@@ -8,12 +9,23 @@ const SESSION_COOKIE = 'tech_access_session';
 const SESSION_HOURS = 8;
 const PASSWORD_ITERATIONS = 210000;
 const ACCOUNT_CODE_MINUTES = 10;
+const PRODUCT_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+const PRODUCT_IMAGE_TYPES = {
+  'image/jpeg': { extension: 'jpg', signature: (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff },
+  'image/png': { extension: 'png', signature: (buffer) => buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  'image/webp': { extension: 'webp', signature: (buffer) => buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP' }
+};
+const CAMPAIGN_GOALS = {
+  best_sellers: 'Promote current best-selling products.',
+  new_arrivals: 'Introduce newly added products without making unsupported product claims.',
+  catalogue_awareness: 'Encourage customers to explore the tech accessories catalogue.'
+};
 let mailTransport;
 const resources = {
   products: {
     table: 'products',
-    roles: ['admin', 'customer'],
-    writeRoles: ['admin'],
+    roles: ['admin', 'staff', 'customer'],
+    writeRoles: ['admin', 'staff'],
     fields: ['sku', 'name', 'category', 'description', 'price', 'image_url', 'active'],
     search: ['p.sku', 'p.name', 'p.category', 'p.description'],
     query: `SELECT p.*, i.quantity AS stock, i.low_stock_threshold
@@ -22,15 +34,15 @@ const resources = {
   },
   categories: {
     table: 'categories',
-    roles: ['admin'],
-    writeRoles: ['admin'],
+    roles: ['admin', 'staff'],
+    writeRoles: ['admin', 'staff'],
     fields: ['name'],
     search: ['name']
   },
   inventory: {
     table: 'inventory',
-    roles: ['admin'],
-    writeRoles: ['admin'],
+    roles: ['admin', 'staff'],
+    writeRoles: ['admin', 'staff'],
     fields: ['product_id', 'supplier_id', 'quantity', 'low_stock_threshold'],
     search: ['p.name', 'p.sku', 's.name'],
     query: `SELECT i.*, p.name AS product_name, p.sku, s.name AS supplier_name
@@ -39,24 +51,24 @@ const resources = {
   },
   suppliers: {
     table: 'suppliers',
-    roles: ['admin'],
-    writeRoles: ['admin'],
+    roles: ['admin', 'staff'],
+    writeRoles: ['admin', 'staff'],
     fields: ['name', 'contact_name', 'email', 'phone', 'address'],
     search: ['name', 'contact_name', 'email', 'phone']
   },
-  admins: {
+  staff: {
     table: 'users',
     roles: ['admin'],
     writeRoles: ['admin'],
-    fields: ['username', 'display_name', 'email', 'password'],
+    fields: ['username', 'display_name', 'email'],
     search: ['username', 'display_name', 'email'],
-    role: 'admin'
+    role: 'staff'
   },
   customers: {
     table: 'users',
     roles: ['admin'],
-    writeRoles: ['admin'],
-    fields: ['username', 'display_name', 'email', 'password'],
+    writeRoles: [],
+    fields: ['username', 'display_name', 'email'],
     search: ['username', 'display_name', 'email'],
     role: 'customer'
   },
@@ -71,8 +83,8 @@ const resources = {
   },
   promos: {
     table: 'promo_codes',
-    roles: ['admin'],
-    writeRoles: ['admin'],
+    roles: ['admin', 'staff'],
+    writeRoles: ['admin', 'staff'],
     fields: ['code', 'discount_type', 'discount_value', 'minimum_spend', 'starts_at', 'expires_at', 'usage_limit', 'active'],
     search: ['code']
   }
@@ -205,6 +217,21 @@ function optionalText(value, max = 255) {
   return value.trim();
 }
 
+function optionalImageUrl(value) {
+  const imageUrl = optionalText(value, 1000);
+  if (!imageUrl) return null;
+  let parsed;
+  try {
+    parsed = new URL(imageUrl);
+  } catch {
+    fail(400, 'Product image URL must be a valid HTTPS URL.');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    fail(400, 'Product image URL must be a valid HTTPS URL.');
+  }
+  return parsed.toString();
+}
+
 function positiveMoney(value, label) {
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0 || number > 99999999) fail(400, `${label} must be a non-negative amount.`);
@@ -285,15 +312,6 @@ function publicUser(user) {
   };
 }
 
-function verifyAdminAccessCode(supplied) {
-  const expected = process.env.ADMIN_ACCESS_CODE;
-  if (!expected) fail(503, 'Administrator registration is not configured on this server.');
-  const value = typeof supplied === 'string' ? supplied : '';
-  const matches = value.length === expected.length &&
-    crypto.timingSafeEqual(Buffer.from(value), Buffer.from(expected));
-  if (!matches) fail(403, 'Administrator access code is incorrect.');
-}
-
 async function createSession(pool, user, res) {
   const rawToken = randomToken();
   const csrfToken = randomToken();
@@ -351,13 +369,17 @@ async function requireCsrf(req, session) {
   }
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 1024 * 64) {
   if (req.body && typeof req.body === 'object') return req.body;
-  let raw = '';
+  const chunks = [];
+  let byteLength = 0;
   for await (const chunk of req) {
-    raw += chunk;
-    if (raw.length > 1024 * 64) fail(413, 'Request body is too large.');
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    byteLength += bytes.length;
+    if (byteLength > maxBytes) fail(413, 'Request body is too large.');
+    chunks.push(bytes);
   }
+  const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
   try {
     return JSON.parse(raw);
@@ -373,6 +395,7 @@ async function passwordDigest(password, salt) {
 
 async function createAccount(pool, body, role, emailVerified = true) {
   const username = normalizeUsername(body.username);
+  if (role !== 'admin' && username === 'northad') fail(409, 'That username is reserved for the administrator account.');
   const displayName = requiredText(body.display_name, 'Display name', 100);
   const email = normalizeEmail(body.email);
   const password = body.password;
@@ -840,18 +863,8 @@ async function authRoute(pool, req, res, path, method, body) {
     return send(res, 200, await changeOwnPassword(pool, session, body, res));
   }
   if (path[1] === 'register' && method === 'POST') {
-    const role = body.role;
-    if (!['admin', 'customer'].includes(role)) fail(400, 'Choose a valid account type.');
-    const ipHash = role === 'admin' ? hash(clientIp(req)) : '';
-    if (role === 'admin') {
-      await assertAuthNotBlocked(pool, ipHash);
-      try {
-        verifyAdminAccessCode(body.access_code);
-      } catch (error) {
-        if (error instanceof HttpError && error.status === 403) await recordLoginFailure(pool, ipHash);
-        throw error;
-      }
-    }
+    if (body.role !== undefined && body.role !== 'customer') fail(400, 'Public sign-up is only available for customer accounts.');
+    const role = 'customer';
     normalizeEmail(body.email);
     getMailTransport();
     accountCodeSecret();
@@ -867,7 +880,6 @@ async function authRoute(pool, req, res, path, method, body) {
       }
       throw error;
     }
-    if (role === 'admin') await pool.execute('DELETE FROM login_attempts WHERE ip_hash = ?', [ipHash]);
     return send(res, 201, {
       ok: true,
       message: `A six-character verification code was sent to ${user.email}. It expires in ${ACCOUNT_CODE_MINUTES} minutes.`
@@ -879,7 +891,7 @@ async function authRoute(pool, req, res, path, method, body) {
     await assertAuthNotBlocked(pool, ipHash);
     const username = typeof body.username === 'string' ? body.username.trim().normalize('NFKC').toLocaleLowerCase('en-US') : '';
     const [rows] = await pool.execute(
-      'SELECT id, username, display_name, email, role, password_hash, password_salt, email_verified_at FROM users WHERE username = ? AND deleted_at IS NULL',
+      'SELECT id, username, display_name, email, role, password_hash, password_salt, email_verified_at FROM users WHERE LOWER(username) = ? AND deleted_at IS NULL',
       [username]
     );
     const user = rows[0];
@@ -996,8 +1008,7 @@ async function getResource(pool, resource, config, id, user) {
 }
 
 async function addResource(pool, resource, config, body) {
-  if (resource === 'admins' || resource === 'customers') {
-    if (resource === 'admins') verifyAdminAccessCode(body.access_code);
+  if (resource === 'staff') {
     const user = await createAccount(pool, body, config.role);
     return publicUser(user);
   }
@@ -1008,9 +1019,9 @@ async function addResource(pool, resource, config, body) {
     values.category = requiredText(values.category, 'Category', 80);
     await assertCategoryExists(pool, values.category);
     values.description = optionalText(values.description, 2000);
-    values.image_url = optionalText(values.image_url, 1000);
+    values.image_url = optionalImageUrl(values.image_url);
     values.price = positiveMoney(values.price, 'Price');
-    values.active = values.active === undefined ? 1 : booleanValue(values.active, 'Product visibility');
+    values.active = 1;
   } else if (resource === 'categories') {
     values.name = requiredText(values.name, 'Category name', 80);
   } else if (resource === 'suppliers') {
@@ -1069,7 +1080,7 @@ async function addResource(pool, resource, config, body) {
 }
 
 async function updateResource(pool, resource, config, id, body, currentUser) {
-  if (resource === 'admins' || resource === 'customers') {
+  if (resource === 'customers') {
     if (Object.prototype.hasOwnProperty.call(body, 'password') ||
         Object.prototype.hasOwnProperty.call(body, 'password_hash') ||
         Object.prototype.hasOwnProperty.call(body, 'password_salt')) {
@@ -1107,7 +1118,7 @@ async function updateResource(pool, resource, config, id, body, currentUser) {
       await assertCategoryExists(pool, values.category);
     }
     if (values.description !== undefined) values.description = optionalText(values.description, 2000);
-    if (values.image_url !== undefined) values.image_url = optionalText(values.image_url, 1000);
+    if (values.image_url !== undefined) values.image_url = optionalImageUrl(values.image_url);
     if (values.price !== undefined) values.price = positiveMoney(values.price, 'Price');
     if (values.active !== undefined) values.active = booleanValue(values.active, 'Product visibility');
   } else if (resource === 'categories') {
@@ -1163,8 +1174,8 @@ async function updateResource(pool, resource, config, id, body, currentUser) {
 }
 
 async function deleteResource(pool, resource, config, id) {
-  if (resource === 'admins' || resource === 'customers') {
-    fail(403, 'Administrators cannot delete user accounts. Delete an account creation record instead.');
+  if (resource === 'customers' || resource === 'staff') {
+    fail(403, 'User accounts cannot be deleted from this module.');
   }
   if (resource === 'categories') {
     const [categories] = await pool.execute('SELECT name FROM categories WHERE id = ?', [id]);
@@ -1221,8 +1232,9 @@ async function getOrder(pool, orderId, user) {
 
 async function createOrder(pool, body, user) {
   if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) fail(400, 'Add between 1 and 20 order items.');
-  const customerId = user.role === 'admin' ? requiredText(body.customer_id, 'Customer') : user.id;
-  if (user.role === 'admin') {
+  const isOperator = user.role !== 'customer';
+  const customerId = isOperator ? requiredText(body.customer_id, 'Customer') : user.id;
+  if (isOperator) {
     const [customers] = await pool.execute("SELECT id FROM users WHERE id = ? AND role = 'customer'", [customerId]);
     if (!customers.length) fail(400, 'Choose an existing customer account.');
   }
@@ -1292,7 +1304,7 @@ async function createOrder(pool, body, user) {
       [crypto.randomUUID(), orderId, 'pending', 'Order received and awaiting confirmation.']
     );
     await connection.commit();
-    return getOrder(pool, orderId, user.role === 'admin' ? { role: 'admin', id: user.id } : user);
+    return getOrder(pool, orderId, isOperator ? { role: user.role, id: user.id } : user);
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -1427,6 +1439,226 @@ async function analytics(pool) {
   return { ...summary, low_stock: stock.low_stock, monthly, top_products: topProducts, recent_orders: recent };
 }
 
+async function marketingTrends(pool) {
+  const [rows] = await pool.query(
+    `SELECT p.id, p.name, p.category, p.price, p.image_url,
+       COALESCE(SUM(CASE WHEN o.status <> 'cancelled'
+         AND o.created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)
+         AND o.created_at < UTC_TIMESTAMP() THEN oi.quantity ELSE 0 END), 0) AS units_30d,
+       COALESCE(SUM(CASE WHEN o.status <> 'cancelled'
+         AND o.created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 DAY)
+         AND o.created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY) THEN oi.quantity ELSE 0 END), 0) AS units_previous_30d,
+       COALESCE(SUM(CASE WHEN o.status <> 'cancelled'
+         AND o.created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 90 DAY)
+         AND o.created_at < UTC_TIMESTAMP() THEN oi.quantity ELSE 0 END), 0) AS units_90d,
+       COALESCE(SUM(CASE WHEN o.status <> 'cancelled'
+         AND o.created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)
+         AND o.created_at < UTC_TIMESTAMP() THEN oi.quantity * oi.unit_price ELSE 0 END), 0) AS sales_30d
+     FROM products p
+     LEFT JOIN order_items oi ON oi.product_id = p.id
+     LEFT JOIN orders o ON o.id = oi.order_id
+     WHERE p.active = TRUE
+     GROUP BY p.id, p.name, p.category, p.price, p.image_url`
+  );
+  return rows
+    .map((row) => {
+      const units30 = Number(row.units_30d) || 0;
+      const previous30 = Number(row.units_previous_30d) || 0;
+      const units90 = Number(row.units_90d) || 0;
+      const growth = units30 - previous30;
+      return {
+        id: row.id,
+        name: row.name,
+        category: row.category,
+        price: Number(row.price),
+        image_url: row.image_url,
+        units_30d: units30,
+        units_previous_30d: previous30,
+        units_90d: units90,
+        sales_30d: Number(row.sales_30d) || 0,
+        trend_score: Math.round((units30 * 2 + Math.max(0, growth) * 1.5 + units90 * 0.1) * 100) / 100,
+        trend: units30 >= 3 && growth > 0 ? 'hot'
+          : growth > 0 ? 'rising'
+            : growth < 0 ? 'cooling' : 'steady'
+      };
+    })
+    .filter((product) => product.units_90d > 0)
+    .sort((left, right) => right.trend_score - left.trend_score ||
+      right.units_30d - left.units_30d || left.name.localeCompare(right.name))
+    .slice(0, 8)
+    .map((product, index) => ({ rank: index + 1, ...product }));
+}
+
+async function requestOpenAiJson(systemPrompt, input) {
+  const apiKey = process.env.OPENAI_API_KEY || process.env.Northstar_OPENAI_API_KEY;
+  if (!apiKey) fail(503, 'Marketing AI is not configured. Add the server-side OPENAI_API_KEY setting.');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7500);
+  let response;
+  try {
+    response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+        temperature: 0.4,
+        max_completion_tokens: 500,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: JSON.stringify(input) }
+        ]
+      }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') fail(504, 'Marketing AI timed out. Please try again.');
+    console.error('OpenAI marketing request failed:', error.name || 'unknown error');
+    fail(502, 'Marketing AI is temporarily unavailable. Please try again.');
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (!response.ok) {
+    console.error('OpenAI marketing request returned HTTP', response.status);
+    fail(502, 'Marketing AI could not complete the request. Please try again.');
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    fail(502, 'Marketing AI returned an unreadable response. Please try again.');
+  }
+  const content = payload.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    fail(502, 'Marketing AI returned an empty response. Please try again.');
+  }
+  try {
+    return JSON.parse(content);
+  } catch {
+    fail(502, 'Marketing AI returned an invalid response. Please try again.');
+  }
+}
+
+function requiredAiText(value, label, maxLength) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength) {
+    fail(502, `Marketing AI returned an invalid ${label}. Please try again.`);
+  }
+  return value.trim();
+}
+
+async function generateMarketingCampaign(pool, body) {
+  if (!Object.prototype.hasOwnProperty.call(CAMPAIGN_GOALS, body.goal)) {
+    fail(400, 'Choose a valid campaign goal.');
+  }
+  const products = await marketingTrends(pool);
+  const input = {
+    goal: CAMPAIGN_GOALS[body.goal],
+    trending_products: products.slice(0, 5).map((product) => ({
+      id: product.id,
+      name: product.name,
+      category: product.category,
+      price_myr: product.price,
+      units_sold_last_30_days: product.units_30d,
+      units_sold_previous_30_days: product.units_previous_30d,
+      units_sold_last_90_days: product.units_90d
+    }))
+  };
+  const generated = await requestOpenAiJson(
+    'You write concise, truthful marketing drafts for a tech accessories shop. Use only the supplied campaign goal and product data. Never invent specifications, discounts, guarantees, customer details, or sales claims. If no products are supplied, write general catalogue copy and do not name products. Return JSON with string fields title, headline, body, and call_to_action.',
+    input
+  );
+  return {
+    title: requiredAiText(generated.title, 'campaign title', 100),
+    headline: requiredAiText(generated.headline, 'headline', 140),
+    body: requiredAiText(generated.body, 'campaign copy', 700),
+    call_to_action: requiredAiText(generated.call_to_action, 'call to action', 100)
+  };
+}
+
+async function reviewTrendingProducts(pool) {
+  const products = (await marketingTrends(pool)).filter((product) => product.units_30d > 0).slice(0, 5);
+  if (!products.length) fail(409, 'There are no recent product sales to review yet.');
+  const generated = await requestOpenAiJson(
+    'You review product sales momentum for a tech accessories shop. For each supplied product, write one concise, evidence-based marketing angle grounded only in its category and the supplied aggregate sales counts. Do not invent product features, causes, discounts, inventory, customer information, or sales facts. Preserve each supplied product_id exactly. Return JSON with a reviews array containing one object per product, each with string product_id and angle fields.',
+    {
+      products: products.map((product) => ({
+        product_id: product.id,
+        name: product.name,
+        category: product.category,
+        units_sold_last_30_days: product.units_30d,
+        units_sold_previous_30_days: product.units_previous_30d,
+        units_sold_last_90_days: product.units_90d
+      }))
+    }
+  );
+  const expectedIds = new Set(products.map((product) => product.id));
+  if (!Array.isArray(generated.reviews) || generated.reviews.length !== expectedIds.size) {
+    fail(502, 'Marketing AI returned an incomplete trend review. Please try again.');
+  }
+  const seenIds = new Set();
+  const reviews = generated.reviews.map((review) => {
+    if (!review || !expectedIds.has(review.product_id) || seenIds.has(review.product_id)) {
+      fail(502, 'Marketing AI returned an invalid trend review. Please try again.');
+    }
+    seenIds.add(review.product_id);
+    return {
+      product_id: review.product_id,
+      angle: requiredAiText(review.angle, 'marketing angle', 180)
+    };
+  });
+  return { reviews };
+}
+
+async function uploadProductImage(body) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+    fail(503, 'Product image storage is not configured. Connect a Vercel Blob store first.');
+  }
+  const imageType = PRODUCT_IMAGE_TYPES[body.content_type];
+  if (!imageType) fail(400, 'Choose a JPEG, PNG, or WebP image.');
+  const encoded = body.data;
+  const maxEncodedLength = Math.ceil(PRODUCT_IMAGE_MAX_BYTES / 3) * 4;
+  if (typeof encoded !== 'string' || !encoded || encoded.length > maxEncodedLength) {
+    fail(413, 'Product images must be 3 MiB or smaller.');
+  }
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+    fail(400, 'The uploaded image data is invalid.');
+  }
+  const image = Buffer.from(encoded, 'base64');
+  if (!image.length || image.length > PRODUCT_IMAGE_MAX_BYTES ||
+      image.toString('base64') !== encoded || !imageType.signature(image)) {
+    fail(400, 'The image content does not match its file type or size.');
+  }
+  const pathname = `product-images/${crypto.randomUUID()}.${imageType.extension}`;
+  try {
+    const blob = await putBlob(pathname, image, {
+      access: 'public',
+      contentType: body.content_type,
+      cacheControlMaxAge: 31536000
+    });
+    return { url: blob.url, pathname: blob.pathname };
+  } catch (error) {
+    console.error('Product image upload failed:', error.name || 'unknown error');
+    fail(502, 'Image storage could not complete the upload. Check Blob configuration and try again.');
+  }
+}
+
+async function deleteProductImage(body) {
+  const pathname = typeof body.pathname === 'string' ? body.pathname : '';
+  if (!/^product-images\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/.test(pathname)) {
+    fail(400, 'The product image reference is invalid.');
+  }
+  try {
+    await deleteBlob(pathname);
+  } catch (error) {
+    console.error('Product image cleanup failed:', error.name || 'unknown error');
+    fail(502, 'The uploaded image could not be removed after the product save failed.');
+  }
+  return { ok: true };
+}
+
 async function handle(req, res) {
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method)) {
     res.setHeader('Allow', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -1437,7 +1669,11 @@ async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const path = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   const method = req.method;
-  const body = method === 'POST' || method === 'PUT' || method === 'PATCH' ? await readBody(req) : {};
+  const bodyMethods = ['POST', 'PUT', 'PATCH', 'DELETE'];
+  const imageUploadBodyLimit = Math.ceil(PRODUCT_IMAGE_MAX_BYTES / 3) * 4 + 1024;
+  const body = bodyMethods.includes(method)
+    ? await readBody(req, path[0] === 'product-images' && method === 'POST' ? imageUploadBodyLimit : undefined)
+    : {};
 
   if (path[0] === 'auth') return authRoute(pool, req, res, path, method, body);
   if (path[0] === 'session' && method === 'GET') {
@@ -1455,11 +1691,37 @@ async function handle(req, res) {
     requireRole(session.user, ['admin']);
     return send(res, 200, await analytics(pool));
   }
+  if (path[0] === 'marketing') {
+    const session = await requireSession(pool, req);
+    requireRole(session.user, ['admin']);
+    if (path.length === 2 && path[1] === 'trends' && method === 'GET') {
+      return send(res, 200, { products: await marketingTrends(pool), window_days: 30 });
+    }
+    if (path.length === 2 && path[1] === 'campaign' && method === 'POST') {
+      await requireCsrf(req, session);
+      return send(res, 200, await generateMarketingCampaign(pool, body));
+    }
+    if (path.length === 2 && path[1] === 'trends-review' && method === 'POST') {
+      await requireCsrf(req, session);
+      return send(res, 200, await reviewTrendingProducts(pool));
+    }
+    fail(405, 'Marketing method is not supported.');
+  }
+  if (path[0] === 'product-images') {
+    const session = await requireSession(pool, req);
+    requireRole(session.user, ['admin', 'staff']);
+    await requireCsrf(req, session);
+    if (path.length !== 1) fail(404, 'Product image route not found.');
+    if (method === 'POST') return send(res, 201, await uploadProductImage(body));
+    if (method === 'DELETE') return send(res, 200, await deleteProductImage(body));
+    fail(405, 'Product image method is not supported.');
+  }
   if (path[0] === 'orders') {
     const session = await requireSession(pool, req);
     if (method === 'GET' && !path[1]) return send(res, 200, await getOrders(pool, session.user, url.searchParams.get('q') || ''));
     if (method === 'POST' && !path[1]) {
       await requireCsrf(req, session);
+      requireRole(session.user, ['admin', 'customer']);
       return send(res, 201, await createOrder(pool, body, session.user));
     }
     if ((method === 'PATCH' || method === 'PUT') && path[1]) {
@@ -1481,6 +1743,12 @@ async function handle(req, res) {
   if (!config) fail(404, 'Resource not found.');
   if (resource === 'account-records' && !['GET', 'DELETE'].includes(method)) {
     fail(405, 'Account creation records can only be viewed or deleted.');
+  }
+  if (resource === 'staff' && !['GET', 'POST'].includes(method)) {
+    fail(405, 'Staff accounts can only be viewed or created here.');
+  }
+  if (resource === 'customers' && method !== 'GET') {
+    fail(405, 'Customers create and manage their own accounts.');
   }
   const session = await requireSession(pool, req);
   requireRole(session.user, config.roles);
