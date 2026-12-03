@@ -313,12 +313,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .order-total-preview strong { color: var(--ink); font-size: 15px; }
 .order-total-preview .order-total-note { display: block; margin-top: 4px; color: var(--ink-soft); font-size: 10px; font-weight: 400; }
 .order-total-footnote { margin: 7px 0 0; color: var(--ink-soft); font-size: 10px; line-height: 1.5; }
-.toast-region { position: fixed; z-index: 40; right: 20px; bottom: 20px; display: grid; gap: 9px; width: min(360px, calc(100vw - 40px)); }
-.toast { padding: 13px 15px; border: 1px solid #cae0eb; background: #fff; box-shadow: var(--shadow); color: #31566b; font-size: 12px; line-height: 1.5; animation: rise-in .2s ease both; }
+.toast-region { position: fixed; z-index: 40; right: 20px; bottom: 20px; display: grid; gap: 10px; width: min(440px, calc(100vw - 40px)); }
+.toast { padding: 18px 20px; border: 1px solid #cae0eb; background: #fff; box-shadow: 0 12px 32px rgba(21, 49, 66, .18); color: #31566b; font-size: 15px; line-height: 1.55; animation: rise-in .2s ease both; }
 .toast.toast-dismiss { animation: toast-dismiss .32s cubic-bezier(.5, 0, .8, .4) forwards; }
 .toast.error { border-color: #eccdca; color: #974d49; }
 .toast.success { border-color: #c9e5d8; color: #32745a; }
-.toast.success { border-left: 4px solid #3b9870; background: #f0faf5; color: #28664d; font-weight: 650; }
+.toast.success { border-left: 5px solid #3b9870; background: #f0faf5; color: #28664d; font-weight: 700; }
 .loading-overlay { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; padding: 22px; background: rgba(11, 29, 42, .66); backdrop-filter: blur(8px); animation: fade-in .18s ease both; }
 .loading-overlay[hidden] { display: none; }
 .loading-panel { width: min(360px, 100%); padding: 34px 32px 27px; border: 1px solid rgba(117, 184, 213, .6); background: linear-gradient(145deg, rgba(247, 252, 255, .98), rgba(226, 239, 247, .97)); box-shadow: 0 25px 90px rgba(0, 0, 0, .35); text-align: center; animation: rise-in .24s ease both; }
@@ -407,6 +407,8 @@ html[data-theme="dark"]::after { position: fixed; z-index: 2147483647; inset: 0;
   .timeline-item { grid-template-columns: 23px minmax(0,1fr); }
   .timeline-date { grid-column: 2; }
   .system-status { font-size: 0; }
+  .toast-region { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
+  .toast { padding: 15px 17px; font-size: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

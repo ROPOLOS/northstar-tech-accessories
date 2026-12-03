@@ -19,6 +19,7 @@ const state = {
   supplierCache: [],
   searchTimer: null,
   searching: false,
+  searchSequence: 0,
   clockTimer: null
 };
 try {
@@ -645,35 +646,20 @@ function currentTitle() {
 async function renderDashboard() {
   const target = document.getElementById('page-content');
   if (state.user.role === 'admin') {
-    const [stats, stock, products] = await Promise.all([
-      api('analytics'),
-      api('inventory'),
-      api('products')
-    ]);
-    const monthly = stats.monthly || [];
-    const maxSales = Math.max(1, ...monthly.map((item) => Number(item.sales) || 0));
-    const chart = monthly.length ? monthly.map((item) => {
-      const month = new Date(`${item.month}-01T00:00:00`);
-      return `<div class="chart-column"><div class="chart-bar-wrap"><div class="chart-bar ${barHeightClass(item.sales, maxSales)}" title="${escapeHtml(money(item.sales))}"></div></div><div class="chart-label">${escapeHtml(new Intl.DateTimeFormat('en', { month: 'short' }).format(month))}</div></div>`;
-    }).join('') : '';
+    const [orders, stock] = await Promise.all([api('orders'), api('inventory')]);
     const lowStock = stock.filter((item) => Number(item.quantity) <= Number(item.low_stock_threshold));
-    const topProducts = stats.top_products || [];
-    const recent = stats.recent_orders || [];
-    target.innerHTML = `${pageHeading('Operations overview', `Good ${new Date().getHours() < 12 ? 'morning' : 'day'}, ${state.user.display_name.split(' ')[0]}.`, 'Your catalogue, order flow, and fulfilment signals at a glance.', '<button class="button button-primary" type="button" data-view="products">Manage catalogue <span aria-hidden="true">→</span></button>')}
-      <section class="metric-grid" aria-label="Store metrics">
-        ${metric('Gross sales', money(stats.gross_sales), 'Excludes cancelled orders')}
-        ${metric('Orders', stats.total_orders, `${stats.active_orders} active orders`)}
-        ${metric('Delivered', stats.delivered_orders, 'Successfully completed')}
-        ${metric('Low stock', stats.low_stock, lowStock.length ? 'Replenishment may be needed' : 'Stock levels look healthy', lowStock.length ? 'stock-low' : '')}
-      </section>
-      <section class="dashboard-grid">
-        <article class="panel"><div class="panel-header"><div><h2 class="panel-title">Sales trajectory</h2><p class="panel-kicker">Monthly order value · MYR</p></div><span class="eyebrow">6 months</span></div><div class="panel-body"><div class="chart">${chart || '<div class="field-hint">Sales data will appear as orders are completed.</div>'}</div></div></article>
-        <article class="panel"><div class="panel-header"><div><h2 class="panel-title">Top accessories</h2><p class="panel-kicker">Ranked by units ordered</p></div></div><div class="panel-body"><div class="product-rank-list">${topProducts.length ? topProducts.map((item, index) => `<div class="rank-row"><div class="rank-number">0${index + 1}</div><div><div class="rank-name">${escapeHtml(item.product_name)}</div><div class="rank-units">${escapeHtml(money(item.sales))} sales</div></div><div class="rank-units">${escapeHtml(item.units)} units</div></div>`).join('') : '<div class="field-hint">No orders yet. Catalogue products are ready to sell.</div>'}</div></div></article>
+    const recent = orders.slice(0, 6);
+    const activeOrders = orders.filter((order) => ['pending', 'processing', 'shipped'].includes(order.status));
+    target.innerHTML = `${pageHeading('Operations overview', `Good ${new Date().getHours() < 12 ? 'morning' : 'day'}, ${state.user.display_name.split(' ')[0]}.`, 'Your order flow, fulfilment, and stock signals at a glance.', '<button class="button button-secondary" type="button" data-view="analytics">Sales analytics</button><button class="button button-primary" type="button" data-view="products">Manage catalogue <span aria-hidden="true">→</span></button>')}
+      <section class="metric-grid" aria-label="Operations summary">
+        ${metric('Orders received', orders.length, 'All customer orders')}
+        ${metric('Active orders', activeOrders.length, 'Pending, preparing, or shipping')}
+        ${metric('Pending orders', orders.filter((order) => order.status === 'pending').length, 'Awaiting processing')}
+        ${metric('Low stock', lowStock.length, lowStock.length ? 'Replenishment may be needed' : 'Stock levels look healthy', lowStock.length ? 'stock-low' : '')}
       </section>
       ${lowStock.length ? `<div class="low-stock-strip"><div><strong>${lowStock.length} item${lowStock.length === 1 ? '' : 's'} need a stock check</strong><span>${lowStock.slice(0, 3).map((item) => escapeHtml(item.product_name)).join(' · ')}</span></div><button class="button button-gold button-small" type="button" data-view="inventory">Review inventory</button></div>` : ''}
       <article class="panel panel-spaced"><div class="panel-header"><div><h2 class="panel-title">Latest orders</h2><p class="panel-kicker">Recent customer activity</p></div><button class="button button-secondary button-small" type="button" data-view="orders">All orders</button></div>
         <div class="recent-list">${recent.length ? recent.map((order) => `<div class="recent-row"><div><div class="recent-customer">${escapeHtml(order.customer_name)}</div><div class="recent-reference">${escapeHtml(order.tracking_number)}</div></div>${statusPill(order.status)}<div class="recent-total">${escapeHtml(money(order.total))}</div></div>`).join('') : emptyState('No orders yet', 'New customer orders will appear here.')}</div></article>`;
-    state.productCache = products;
     return;
   }
 
@@ -718,6 +704,7 @@ function productCard(product, compact = false) {
 async function renderProducts() {
   const isAdmin = state.user.role === 'admin';
   const target = document.getElementById('page-content');
+  const searchSequence = state.searchSequence;
   const actions = isAdmin
     ? '<button class="button button-primary" type="button" data-action="create" data-resource="products">＋ Add product</button>'
     : `<button class="button button-primary" type="button" data-action="checkout" ${state.cart.size ? '' : 'disabled'}>Review cart <span class="cart-count">${cartCount()}</span></button>`;
@@ -725,6 +712,7 @@ async function renderProducts() {
     api(`products?q=${encodeURIComponent(searchValue())}`),
     isAdmin ? api('inventory') : Promise.resolve([])
   ]);
+  if (searchSequence !== state.searchSequence || state.view !== 'products') return;
   state.productCache = products;
   const stockByProduct = new Map(inventory.map((item) => [item.product_id, {
     quantity: item.quantity,
@@ -733,13 +721,29 @@ async function renderProducts() {
   const heading = pageHeading('FR1 · Product management', isAdmin ? 'Products' : 'The catalogue', isAdmin
     ? 'Create, update, search, or retire the products offered in your store.'
     : 'Browse the current selection and add your picks to a secure order.', actions);
+  const resultMarkup = products.length
+    ? isAdmin
+      ? renderTable('products', products, resourceMeta.products.columns, stockByProduct)
+      : `<div class="product-grid">${products.map((product) => productCard(product)).join('')}</div>`
+    : emptyState(isAdmin ? 'No products found' : 'No products match', 'Try a different product name or category.');
+  const resultCount = `${products.length} ${isAdmin ? 'records' : 'items'}`;
+  if (updateSearchResults(target, resultMarkup, resultCount)) return;
   if (!isAdmin) {
-    target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search products, SKUs, or categories" aria-label="Search products"></label><span class="result-count">${products.length} items</span></div>
-      ${products.length ? `<div class="product-grid">${products.map((product) => productCard(product)).join('')}</div>` : emptyState('No products match', 'Try a different product name or category.')}`;
+    target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search products, SKUs, or categories" aria-label="Search products"></label><span id="search-result-count" class="result-count">${resultCount}</span></div>
+      <div id="search-results">${resultMarkup}</div>`;
     return;
   }
-  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search name, SKU, or category" aria-label="Search products"></label><span class="result-count">${products.length} records</span></div>
-    ${products.length ? renderTable('products', products, resourceMeta.products.columns, stockByProduct) : emptyState('No products found', 'Add a product or adjust your search.')}`;
+  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search name, SKU, or category" aria-label="Search products"></label><span id="search-result-count" class="result-count">${resultCount}</span></div>
+    <div id="search-results">${resultMarkup}</div>`;
+}
+
+function updateSearchResults(target, markup, count) {
+  const results = target.querySelector('#search-results');
+  const resultCount = target.querySelector('#search-result-count');
+  if (!state.searching || !results || !resultCount) return false;
+  results.innerHTML = markup;
+  resultCount.textContent = count;
+  return true;
 }
 
 let searchText = '';
@@ -798,21 +802,28 @@ function renderTable(resource, rows, columns, stockByProduct = new Map()) {
 async function renderResource(resource) {
   const meta = resourceMeta[resource];
   const target = document.getElementById('page-content');
+  const searchSequence = state.searchSequence;
   if (!meta) return renderNotFound();
   const headingActions = meta.canCreate === false ? '' : `<button class="button button-primary" type="button" data-action="create" data-resource="${resource}">＋ Add ${escapeHtml(meta.singular)}</button>`;
   const rows = await api(`${resource}?q=${encodeURIComponent(searchValue())}`);
   if (resource === 'inventory') state.productCache = await api('products');
   if (resource === 'inventory') state.supplierCache = await api('suppliers');
+  if (searchSequence !== state.searchSequence || state.view !== resource) return;
   if (resource === 'customers') state.customerCache = rows;
+  const resultMarkup = rows.length ? renderTable(resource, rows, meta.columns) : emptyState(`No ${meta.singular} records`, meta.canCreate === false ? 'No account creation records match your search.' : `Create a ${meta.singular} or adjust your search.`, meta.canCreate === false ? '' : `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`);
+  const resultCount = `${rows.length} records`;
+  if (updateSearchResults(target, resultMarkup, resultCount)) return;
   target.innerHTML = `${pageHeading(meta.eyebrow, meta.title, meta.description, headingActions)}
-    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search ${escapeHtml(meta.title.toLowerCase())}" aria-label="Search ${escapeHtml(meta.title.toLowerCase())}"></label><span class="result-count">${rows.length} records</span></div>
-    ${rows.length ? renderTable(resource, rows, meta.columns) : emptyState(`No ${meta.singular} records`, meta.canCreate === false ? 'No account creation records match your search.' : `Create a ${meta.singular} or adjust your search.`, meta.canCreate === false ? '' : `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`)}`;
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search ${escapeHtml(meta.title.toLowerCase())}" aria-label="Search ${escapeHtml(meta.title.toLowerCase())}"></label><span id="search-result-count" class="result-count">${resultCount}</span></div>
+    <div id="search-results">${resultMarkup}</div>`;
 }
 
 async function renderOrders() {
   const target = document.getElementById('page-content');
+  const searchSequence = state.searchSequence;
   const isAdmin = state.user.role === 'admin';
   const rows = await api(`orders?q=${encodeURIComponent(searchValue())}`);
+  if (searchSequence !== state.searchSequence || state.view !== 'orders') return;
   const heading = pageHeading(isAdmin ? 'FR3 · Fulfilment' : 'Your purchases', 'Orders', isAdmin
     ? 'Review incoming orders, update fulfilment status, and keep the order trail current.'
     : 'Review your purchases, follow the delivery journey, or cancel an order while it is pending.',
@@ -828,7 +839,9 @@ async function renderOrders() {
   const table = rows.length ? `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('')}<th class="actions-heading">Actions</th></tr></thead><tbody>
       ${rows.map((order) => `<tr><td><span class="primary-cell">${escapeHtml(order.tracking_number)}</span></td>${isAdmin ? `<td><div class="primary-cell">${escapeHtml(order.customer_name)}</div><div class="secondary-cell">${escapeHtml(order.customer_username)}</div></td>` : ''}<td>${escapeHtml(order.items_summary || 'Tech accessories')}</td><td class="primary-cell">${escapeHtml(money(order.total))}</td><td>${statusPill(order.status)}</td><td>${escapeHtml(dateLabel(order.created_at))}</td><td><div class="table-actions"><button class="button button-secondary button-small" type="button" data-action="track" data-tracking="${escapeHtml(order.tracking_number)}">Details</button>${isAdmin && !['delivered', 'cancelled'].includes(order.status) ? `<button class="button button-secondary button-small" type="button" data-action="edit-status" data-id="${escapeHtml(order.id)}" data-status="${escapeHtml(order.status)}">Update</button>` : ''}${!isAdmin && order.status === 'pending' ? `<button class="button button-danger button-small" type="button" data-action="cancel-order" data-id="${escapeHtml(order.id)}">Cancel</button>` : ''}${isAdmin ? `<button class="button button-danger button-small" type="button" data-action="delete-order" data-id="${escapeHtml(order.id)}">Delete</button>` : ''}</div></td></tr>`).join('')}
     </tbody></table></div></div>` : emptyState('No orders found', isAdmin ? 'Customer orders will appear here as soon as they are placed.' : 'Your placed orders will be listed here.');
-  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search by tracking number${isAdmin ? ', customer, or status' : ''}" aria-label="Search orders"></label><span class="result-count">${rows.length} orders</span></div>${table}`;
+  const resultCount = `${rows.length} orders`;
+  if (updateSearchResults(target, table, resultCount)) return;
+  target.innerHTML = `${heading}<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search by tracking number${isAdmin ? ', customer, or status' : ''}" aria-label="Search orders"></label><span id="search-result-count" class="result-count">${resultCount}</span></div><div id="search-results">${table}</div>`;
 }
 
 async function renderTracking(initialNumber = '') {
@@ -899,9 +912,9 @@ function renderAccount() {
         <div class="panel-header"><div><h2 class="panel-title">Change password</h2><p class="panel-kicker">Confirm your current password first</p></div></div>
         <div class="panel-body">
           <form class="form-stack" data-form="account-password">
-            <div class="field"><label for="current-password">Current password</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required></div>
-            <div class="field"><label for="new-password">New password</label><input id="new-password" name="new_password" type="password" minlength="8" autocomplete="new-password" required></div>
-            <div class="field"><label for="confirm-password">Confirm new password</label><input id="confirm-password" name="confirm_password" type="password" minlength="8" autocomplete="new-password" required></div>
+            <div class="field"><label for="current-password">Current password</label>${passwordInputMarkup('current-password', 'current_password', 'current-password', 'required')}</div>
+            <div class="field"><label for="new-password">New password</label>${passwordInputMarkup('new-password', 'new_password', 'new-password', 'minlength="8" required')}</div>
+            <div class="field"><label for="confirm-password">Confirm new password</label>${passwordInputMarkup('confirm-password', 'confirm_password', 'new-password', 'minlength="8" required')}</div>
             <p class="password-hint">At least 8 characters with a lowercase letter, uppercase letter, number, and special character.</p>
             <button class="button button-primary" type="submit">Update password</button>
           </form>
@@ -936,7 +949,8 @@ async function loadView() {
   if (!nav.some((item) => item.id === state.view)) state.view = 'dashboard';
   renderShell();
   const target = document.getElementById('page-content');
-  const refocusSearch = state.searching && document.activeElement?.id === 'search-input';
+  const searchSequence = state.searchSequence;
+  const requestedView = state.view;
   if (!state.searching) target.innerHTML = `<div class="panel panel-body" aria-label="Loading ${escapeHtml(currentTitle())}"><div class="skeleton skeleton-short"></div><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-panel"></div></div>`;
   try {
     if (state.view === 'dashboard') return await renderDashboard();
@@ -948,11 +962,18 @@ async function loadView() {
     if (resourceMeta[state.view]) return await renderResource(state.view);
     renderNotFound();
   } catch (error) {
-    target.innerHTML = `<div class="notice error" role="alert">${escapeHtml(error.message)}</div><button class="button button-secondary" type="button" data-action="refresh">Try again</button>`;
+    if (searchSequence !== state.searchSequence || requestedView !== state.view) return;
+    if (state.searching && target.querySelector('#search-results')) {
+      target.querySelector('#search-results').innerHTML = `<div class="notice error" role="alert">${escapeHtml(error.message)}</div>`;
+    } else {
+      target.innerHTML = `<div class="notice error" role="alert">${escapeHtml(error.message)}</div><button class="button button-secondary" type="button" data-action="refresh">Try again</button>`;
+    }
   } finally {
-    if (state.searching) {
+    if (state.searching && searchSequence === state.searchSequence && requestedView === state.view) {
       state.searching = false;
-      if (refocusSearch) document.getElementById('search-input')?.focus();
+      const searchBox = target.querySelector('.search-box');
+      searchBox?.classList.remove('is-searching');
+      searchBox?.removeAttribute('aria-busy');
     }
   }
 }
@@ -1102,6 +1123,7 @@ async function handleClick(event) {
     searchText = '';
     window.clearTimeout(state.searchTimer);
     state.searching = false;
+    state.searchSequence += 1;
     document.getElementById('sidebar')?.classList.remove('is-open');
     await loadView();
     return;
@@ -1485,11 +1507,15 @@ function handleInput(event) {
   if (event.target.id !== 'search-input') return;
   searchText = event.target.value;
   state.searching = true;
+  state.searchSequence += 1;
+  const searchSequence = state.searchSequence;
   const searchBox = event.target.closest('.search-box');
   searchBox?.classList.add('is-searching');
   searchBox?.setAttribute('aria-busy', 'true');
   window.clearTimeout(state.searchTimer);
-  state.searchTimer = window.setTimeout(() => { void loadView(); }, 220);
+  state.searchTimer = window.setTimeout(() => {
+    if (searchSequence === state.searchSequence) void loadView();
+  }, 250);
 }
 
 function handleChange(event) {
