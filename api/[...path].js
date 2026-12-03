@@ -15,7 +15,17 @@ const resources = {
     roles: ['admin', 'customer'],
     writeRoles: ['admin'],
     fields: ['sku', 'name', 'category', 'description', 'price', 'image_url', 'active'],
-    search: ['sku', 'name', 'category', 'description']
+    search: ['p.sku', 'p.name', 'p.category', 'p.description'],
+    query: `SELECT p.*, i.quantity AS stock, i.low_stock_threshold
+      FROM products p LEFT JOIN inventory i ON i.product_id = p.id`,
+    orderBy: 'p.name'
+  },
+  categories: {
+    table: 'categories',
+    roles: ['admin'],
+    writeRoles: ['admin'],
+    fields: ['name'],
+    search: ['name']
   },
   inventory: {
     table: 'inventory',
@@ -50,11 +60,20 @@ const resources = {
     search: ['username', 'display_name', 'email'],
     role: 'customer'
   },
+  'account-records': {
+    table: 'account_creation_records',
+    roles: ['admin'],
+    writeRoles: ['admin'],
+    fields: [],
+    search: ['username', 'role'],
+    query: `SELECT id, username, role, account_created_at FROM account_creation_records`,
+    orderBy: 'account_created_at DESC'
+  },
   promos: {
     table: 'promo_codes',
     roles: ['admin'],
     writeRoles: ['admin'],
-    fields: ['code', 'discount_type', 'discount_value', 'starts_at', 'expires_at', 'usage_limit', 'active'],
+    fields: ['code', 'discount_type', 'discount_value', 'minimum_spend', 'starts_at', 'expires_at', 'usage_limit', 'active'],
     search: ['code']
   }
 };
@@ -202,6 +221,11 @@ function booleanValue(value, label) {
   if ([true, 1, '1'].includes(value)) return 1;
   if ([false, 0, '0'].includes(value)) return 0;
   fail(400, `${label} must be enabled or disabled.`);
+}
+
+async function assertCategoryExists(pool, name) {
+  const [rows] = await pool.execute('SELECT id FROM categories WHERE name = ? LIMIT 1', [name]);
+  if (!rows.length) fail(400, 'Choose an existing product category.');
 }
 
 function promoDate(value, label, endOfDay = false) {
@@ -360,16 +384,27 @@ async function createAccount(pool, body, role, emailVerified = true) {
   const digest = await passwordDigest(password, salt);
   const id = crypto.randomUUID();
   const verifiedAt = emailVerified ? 'UTC_TIMESTAMP()' : 'NULL';
+  const connection = await pool.getConnection();
   try {
-    await pool.execute(
+    await connection.beginTransaction();
+    await connection.execute(
       `INSERT INTO users
          (id, username, display_name, email, role, password_hash, password_salt, email_verified_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ${verifiedAt})`,
       [id, username, displayName, email, role, digest, salt]
     );
+    await connection.execute(
+      `INSERT INTO account_creation_records (id, user_id, username, role, account_created_at)
+       SELECT id, id, username, role, created_at FROM users WHERE id = ?`,
+      [id]
+    );
+    await connection.commit();
   } catch (error) {
+    await connection.rollback();
     if (error.code === 'ER_DUP_ENTRY') fail(409, 'That username is already in use.');
     throw error;
+  } finally {
+    connection.release();
   }
   return { id, username, display_name: displayName, email, role };
 }
@@ -522,15 +557,26 @@ async function findResetAccount(pool, usernameValue, emailValue) {
   return rows[0] || null;
 }
 
+async function findResetAccountByEmail(pool, emailValue) {
+  const email = normalizeEmail(emailValue);
+  const [rows] = await pool.execute(
+    `SELECT id, username, display_name, email, role, email_verified_at
+     FROM users WHERE email = ? AND deleted_at IS NULL LIMIT 2`,
+    [email]
+  );
+  return rows.length === 1 ? rows[0] : null;
+}
+
 async function requestPasswordReset(pool, body, req) {
   getMailTransport();
   accountCodeSecret();
   let user = null;
   try {
-    user = await findResetAccount(pool, body.username, body.email);
+    user = await findResetAccountByEmail(pool, body.email);
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 400) throw error;
   }
+
   await issueAccountCode(pool, user, 'password_reset', hash(clientIp(req)));
   return genericResetResponse();
 }
@@ -588,11 +634,12 @@ async function verifyEmail(pool, body, res) {
 async function resetPassword(pool, body, req) {
   getMailTransport();
   accountCodeSecret();
-  const user = await findResetAccount(pool, body.username, body.email);
+  const user = await findResetAccountByEmail(pool, body.email);
   if (!user) {
     accountCodeDigest(crypto.randomUUID(), 'password_reset', typeof body.code === 'string' ? body.code : '');
     fail(400, 'The verification code is invalid or expired.');
   }
+  if (body.password !== body.confirm_password) fail(400, 'Passwords do not match.');
   validatePassword(body.password);
   const connection = await pool.getConnection();
   let validCode = false;
@@ -843,7 +890,13 @@ async function authRoute(pool, req, res, path, method, body) {
       fail(401, 'Username or password is incorrect.');
     }
     await pool.execute('DELETE FROM login_attempts WHERE ip_hash = ?', [ipHash]);
-    if (!user.email_verified_at) fail(403, 'Please verify your email before signing in. Check your inbox for the verification code.');
+    if (!user.email_verified_at) {
+      return send(res, 403, {
+        error: 'Please verify your email before signing in. Use the verification page to enter a code.',
+        email: user.email,
+        username: user.username
+      });
+    }
     const session = await createSession(pool, user, res);
     return send(res, 200, session);
   }
@@ -896,10 +949,23 @@ async function listResource(pool, resource, config, url, user) {
   if (resource === 'products' && user.role === 'customer') {
     where += `${where ? ' AND' : ' WHERE'} active = TRUE`;
   }
+  if (resource === 'products') {
+    const conditions = user.role === 'customer' ? ['p.active = TRUE'] : [];
+    const values = [];
+    if (query.trim()) {
+      conditions.push(`(${config.search.map((column) => `CAST(${column} AS CHAR) LIKE ?`).join(' OR ')})`);
+      for (let index = 0; index < config.search.length; index += 1) values.push(`%${query.trim().slice(0, 80)}%`);
+    }
+    const [rows] = await pool.execute(
+      `${base}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY ${config.orderBy}`,
+      values
+    );
+    return rows;
+  }
   if (config.query) {
     const searchClause = query.trim() ? ` WHERE (${config.search.map((column) => `CAST(${column} AS CHAR) LIKE ?`).join(' OR ')})` : '';
     const searchValues = query.trim() ? config.search.map(() => `%${query.trim().slice(0, 80)}%`) : [];
-    const [rows] = await pool.execute(`${base}${searchClause} ORDER BY ${resource === 'inventory' ? 'p.name' : 'code'}`, searchValues);
+    const [rows] = await pool.execute(`${base}${searchClause} ORDER BY ${config.orderBy || (resource === 'inventory' ? 'p.name' : 'code')}`, searchValues);
     return rows;
   }
   const [rows] = await pool.execute(`${base}${where} ORDER BY ${config.table === 'products' ? 'name' : config.table === 'users' ? 'display_name' : config.table === 'promo_codes' ? 'code' : 'name'}`, params);
@@ -940,10 +1006,13 @@ async function addResource(pool, resource, config, body) {
     values.sku = requiredText(values.sku, 'SKU', 48);
     values.name = requiredText(values.name, 'Product name');
     values.category = requiredText(values.category, 'Category', 80);
+    await assertCategoryExists(pool, values.category);
     values.description = optionalText(values.description, 2000);
     values.image_url = optionalText(values.image_url, 1000);
     values.price = positiveMoney(values.price, 'Price');
     values.active = values.active === undefined ? 1 : booleanValue(values.active, 'Product visibility');
+  } else if (resource === 'categories') {
+    values.name = requiredText(values.name, 'Category name', 80);
   } else if (resource === 'suppliers') {
     values.name = requiredText(values.name, 'Supplier name', 120);
     values.contact_name = optionalText(values.contact_name, 100);
@@ -960,6 +1029,7 @@ async function addResource(pool, resource, config, body) {
     if (!['percent', 'fixed'].includes(values.discount_type)) fail(400, 'Choose a valid discount type.');
     values.discount_value = positiveMoney(values.discount_value, 'Discount');
     if (values.discount_type === 'percent' && values.discount_value > 100) fail(400, 'Percentage discounts cannot exceed 100%.');
+    values.minimum_spend = positiveMoney(values.minimum_spend ?? 0, 'Minimum spend');
     values.starts_at = promoDate(values.starts_at, 'Start date');
     values.expires_at = promoDate(values.expires_at, 'Expiry date', true);
     validatePromoRange(values.starts_at, values.expires_at);
@@ -1000,6 +1070,11 @@ async function addResource(pool, resource, config, body) {
 
 async function updateResource(pool, resource, config, id, body, currentUser) {
   if (resource === 'admins' || resource === 'customers') {
+    if (Object.prototype.hasOwnProperty.call(body, 'password') ||
+        Object.prototype.hasOwnProperty.call(body, 'password_hash') ||
+        Object.prototype.hasOwnProperty.call(body, 'password_salt')) {
+      fail(403, 'Administrators cannot change another account’s password. The account owner must update it in Account settings.');
+    }
     const [rows] = await pool.execute('SELECT id, role FROM users WHERE id = ? AND role = ? AND deleted_at IS NULL', [id, config.role]);
     if (!rows.length) fail(404, 'Record not found.');
     const values = cleanUserInput(body, config.fields);
@@ -1027,11 +1102,16 @@ async function updateResource(pool, resource, config, id, body, currentUser) {
   if (resource === 'products') {
     if (values.sku !== undefined) values.sku = requiredText(values.sku, 'SKU', 48);
     if (values.name !== undefined) values.name = requiredText(values.name, 'Product name');
-    if (values.category !== undefined) values.category = requiredText(values.category, 'Category', 80);
+    if (values.category !== undefined) {
+      values.category = requiredText(values.category, 'Category', 80);
+      await assertCategoryExists(pool, values.category);
+    }
     if (values.description !== undefined) values.description = optionalText(values.description, 2000);
     if (values.image_url !== undefined) values.image_url = optionalText(values.image_url, 1000);
     if (values.price !== undefined) values.price = positiveMoney(values.price, 'Price');
     if (values.active !== undefined) values.active = booleanValue(values.active, 'Product visibility');
+  } else if (resource === 'categories') {
+    if (values.name !== undefined) values.name = requiredText(values.name, 'Category name', 80);
   } else if (resource === 'suppliers') {
     if (values.name !== undefined) values.name = requiredText(values.name, 'Supplier name', 120);
     for (const key of ['contact_name', 'email', 'phone', 'address']) if (values[key] !== undefined) values[key] = optionalText(values[key], key === 'email' ? 254 : key === 'phone' ? 40 : key === 'contact_name' ? 100 : 255);
@@ -1045,6 +1125,7 @@ async function updateResource(pool, resource, config, id, body, currentUser) {
     if (values.discount_type !== undefined && !['percent', 'fixed'].includes(values.discount_type)) fail(400, 'Choose a valid discount type.');
     if (values.discount_value !== undefined) values.discount_value = positiveMoney(values.discount_value, 'Discount');
     if (values.discount_type === 'percent' && Number(values.discount_value) > 100) fail(400, 'Percentage discounts cannot exceed 100%.');
+    if (values.minimum_spend !== undefined) values.minimum_spend = positiveMoney(values.minimum_spend, 'Minimum spend');
     if (values.starts_at !== undefined) values.starts_at = promoDate(values.starts_at, 'Start date');
     if (values.expires_at !== undefined) values.expires_at = promoDate(values.expires_at, 'Expiry date', true);
     const [existing] = await pool.execute('SELECT starts_at, expires_at FROM promo_codes WHERE id = ?', [id]);
@@ -1058,36 +1139,16 @@ async function updateResource(pool, resource, config, id, body, currentUser) {
   }
   const keys = Object.keys(values);
   if (!keys.length) fail(400, 'No valid fields were provided.');
-  await pool.execute(`UPDATE ${config.table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`, [...keys.map((key) => values[key]), id]);
-  return getResource(pool, resource, config, id, currentUser);
-}
-
-async function deleteResource(pool, resource, config, id, currentUser) {
-  if (resource === 'admins' || resource === 'customers') {
-    if (resource === 'admins' && id === currentUser.id) fail(400, 'You cannot delete the administrator account you are using.');
-    if (resource === 'admins') {
-      const connection = await pool.getConnection();
-      try {
-        await connection.beginTransaction();
-        const [admins] = await connection.query("SELECT id FROM users WHERE role = 'admin' AND deleted_at IS NULL FOR UPDATE");
-        if (!admins.some((admin) => admin.id === id)) fail(404, 'Record not found.');
-        if (admins.length <= 1) fail(400, 'The last administrator account cannot be deleted.');
-        await anonymizeAccount(connection, id, 'admin');
-        await connection.commit();
-      } catch (error) {
-        await connection.rollback();
-        throw error;
-      } finally {
-        connection.release();
-      }
-      return;
-    }
-    const [rows] = await pool.execute('SELECT id FROM users WHERE id = ? AND role = ? AND deleted_at IS NULL', [id, config.role]);
-    if (!rows.length) fail(404, 'Record not found.');
+  if (resource === 'categories') {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
-      await anonymizeAccount(connection, id, config.role);
+      const [existing] = await connection.execute('SELECT name FROM categories WHERE id = ? FOR UPDATE', [id]);
+      if (!existing.length) fail(404, 'Record not found.');
+      await connection.execute('UPDATE categories SET name = ? WHERE id = ?', [values.name, id]);
+      if (existing[0].name !== values.name) {
+        await connection.execute('UPDATE products SET category = ? WHERE category = ?', [values.name, existing[0].name]);
+      }
       await connection.commit();
     } catch (error) {
       await connection.rollback();
@@ -1095,7 +1156,21 @@ async function deleteResource(pool, resource, config, id, currentUser) {
     } finally {
       connection.release();
     }
-    return;
+    return getResource(pool, resource, config, id, currentUser);
+  }
+  await pool.execute(`UPDATE ${config.table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`, [...keys.map((key) => values[key]), id]);
+  return getResource(pool, resource, config, id, currentUser);
+}
+
+async function deleteResource(pool, resource, config, id) {
+  if (resource === 'admins' || resource === 'customers') {
+    fail(403, 'Administrators cannot delete user accounts. Delete an account creation record instead.');
+  }
+  if (resource === 'categories') {
+    const [categories] = await pool.execute('SELECT name FROM categories WHERE id = ?', [id]);
+    if (!categories.length) fail(404, 'Record not found.');
+    const [products] = await pool.execute('SELECT id FROM products WHERE category = ? LIMIT 1', [categories[0].name]);
+    if (products.length) fail(409, 'This category is assigned to products. Reassign them before deleting it.');
   }
   const [result] = await pool.execute(`DELETE FROM ${config.table} WHERE id = ?`, [id]);
   if (!result.affectedRows) fail(404, 'Record not found.');
@@ -1189,6 +1264,9 @@ async function createOrder(pool, body, user) {
       );
       if (!promos.length) fail(400, 'That promo code is invalid, expired, or has reached its usage limit.');
       promo = promos[0];
+      if (subtotal < Number(promo.minimum_spend || 0)) {
+        fail(400, `This promo code requires a minimum spend of ${Number(promo.minimum_spend).toFixed(2)} MYR.`);
+      }
       discount = promo.discount_type === 'percent'
         ? subtotal * Number(promo.discount_value) / 100
         : Number(promo.discount_value);
@@ -1401,6 +1479,9 @@ async function handle(req, res) {
   const resource = path[0];
   const config = resources[resource];
   if (!config) fail(404, 'Resource not found.');
+  if (resource === 'account-records' && !['GET', 'DELETE'].includes(method)) {
+    fail(405, 'Account creation records can only be viewed or deleted.');
+  }
   const session = await requireSession(pool, req);
   requireRole(session.user, config.roles);
   if (method === 'GET' && path[1]) return send(res, 200, await getResource(pool, resource, config, path[1], session.user));
@@ -1412,7 +1493,7 @@ async function handle(req, res) {
     return send(res, 200, await updateResource(pool, resource, config, path[1], body, session.user));
   }
   if (method === 'DELETE' && path[1]) {
-    await deleteResource(pool, resource, config, path[1], session.user);
+    await deleteResource(pool, resource, config, path[1]);
     return send(res, 200, { ok: true });
   }
   fail(405, 'Resource method is not supported.');

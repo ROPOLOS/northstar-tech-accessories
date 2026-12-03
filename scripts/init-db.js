@@ -31,6 +31,19 @@ async function initialize() {
         deleted_at DATETIME NULL,
         INDEX (role)
       ) ENGINE=InnoDB`,
+      `CREATE TABLE IF NOT EXISTS account_creation_records (
+        id CHAR(36) PRIMARY KEY,
+        user_id CHAR(36) NOT NULL UNIQUE,
+        username VARCHAR(24) NOT NULL,
+        role ENUM('admin','customer') NOT NULL,
+        account_created_at DATETIME NOT NULL,
+        INDEX (account_created_at),
+        CONSTRAINT fk_account_creation_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB`,
+      `CREATE TABLE IF NOT EXISTS schema_migrations (
+        name VARCHAR(100) PRIMARY KEY,
+        applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB`,
       `CREATE TABLE IF NOT EXISTS sessions (
         id CHAR(64) PRIMARY KEY,
         csrf_token CHAR(64) NOT NULL,
@@ -78,6 +91,11 @@ async function initialize() {
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB`,
+      `CREATE TABLE IF NOT EXISTS categories (
+        id CHAR(36) PRIMARY KEY,
+        name VARCHAR(80) NOT NULL UNIQUE,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB`,
       `CREATE TABLE IF NOT EXISTS products (
         id CHAR(36) PRIMARY KEY,
         sku VARCHAR(48) NOT NULL UNIQUE,
@@ -105,6 +123,7 @@ async function initialize() {
         code VARCHAR(32) NOT NULL UNIQUE,
         discount_type ENUM('percent','fixed') NOT NULL,
         discount_value DECIMAL(10,2) NOT NULL,
+        minimum_spend DECIMAL(10,2) NOT NULL DEFAULT 0,
         starts_at DATETIME NULL,
         expires_at DATETIME NULL,
         usage_limit INT NULL,
@@ -151,6 +170,35 @@ async function initialize() {
       ) ENGINE=InnoDB`
     ];
     for (const statement of schema) await connection.query(statement);
+    const [minimumSpendColumn] = await connection.execute(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'promo_codes' AND COLUMN_NAME = 'minimum_spend'`,
+      [database]
+    );
+    if (!minimumSpendColumn.length) {
+      await connection.query('ALTER TABLE promo_codes ADD COLUMN minimum_spend DECIMAL(10,2) NOT NULL DEFAULT 0 AFTER discount_value');
+    }
+    const [accountRecordMigration] = await connection.execute(
+      'SELECT name FROM schema_migrations WHERE name = ?',
+      ['account_creation_records_v1']
+    );
+    if (!accountRecordMigration.length) {
+      await connection.beginTransaction();
+      try {
+        await connection.query(
+          `INSERT IGNORE INTO account_creation_records (id, user_id, username, role, account_created_at)
+           SELECT id, id, username, role, created_at FROM users`
+        );
+        await connection.execute(
+          'INSERT INTO schema_migrations (name) VALUES (?)',
+          ['account_creation_records_v1']
+        );
+        await connection.commit();
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      }
+    }
 
     const [deletedAtColumn] = await connection.execute(
       `SELECT COLUMN_NAME FROM information_schema.COLUMNS
@@ -216,6 +264,13 @@ async function initialize() {
         await connection.rollback();
         throw error;
       }
+    }
+    const [existingCategories] = await connection.query("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category <> ''");
+    for (const row of existingCategories) {
+      await connection.execute(
+        'INSERT IGNORE INTO categories (id, name) VALUES (?, ?)',
+        [require('crypto').randomUUID(), row.category]
+      );
     }
     console.log('Database schema is ready. Register an administrator using the configured ADMIN_ACCESS_CODE.');
   } finally {

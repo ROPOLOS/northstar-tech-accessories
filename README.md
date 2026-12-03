@@ -30,7 +30,7 @@ Generate a suitable `APP_SECRET` from PowerShell with:
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Registration requires a syntactically valid email address and a six-character email verification code before the account can sign in. Unverified users can request another code from the sign-in screen. Users can change their display name, update their password after confirming the current password, request a one-time email code to reset a forgotten password, and delete their account after entering an email code and typing `DELETE`. Signup verification, recovery, and deletion codes expire after 10 minutes, can only be used once, and require working SMTP settings.
+Registration requires a syntactically valid email address and a six-character email verification code before the account can sign in. An unverified account is sent to the verification screen after a failed sign-in attempt; the sign-in page itself only offers the password-recovery link. Password recovery requires only the registered email address. Users can change their display name, update their password after confirming the current password, and delete their account after entering an email code and typing `DELETE`. Signup verification, recovery, and deletion codes expire after 10 minutes, can only be used once, and require working SMTP settings.
 
 Use the XAMPP root account only for local development. The initializer creates the tables and adds sample suppliers, products, and stock when the supplier table is empty. It does not create a database or default user; register the first administrator with the configured access code.
 
@@ -69,18 +69,22 @@ The `.env.*.local` files are ignored by Git. For TiDB Cloud Starter, use the exa
 
 ## Included modules
 
-- Product, inventory, order, administrator, customer, and supplier management with search and CRUD.
+- Product, category, inventory, order, administrator, customer, and supplier management with search and CRUD. Products use managed categories, and category names are selectable from dropdowns.
+- Account creation history with searchable, individually deletable records; removing a history record never removes its account.
 - Order history, status transitions, customer cancellation of pending orders, and tracking timelines.
-- Promotion-code management and server-side validation during checkout.
+- Promotion-code management, optional minimum-spend requirements, and server-side validation during checkout.
 - Sales analytics, best sellers, recent activity, and low-stock indicators.
-- Customer catalogue, multi-item cart, checkout, and order history.
+- Customer catalogue with live stock counts, low-stock notices, out-of-stock states, multi-item cart, checkout, and order history.
 
 Prices and reporting use MYR. Sample catalogue data is for local evaluation only.
+
+The interface includes a saved light/dark negative-color theme, click-and-hold eye-icon password controls, inline search progress, and animated secure-channel screens whose diamond frames spin while the `N` remains upright. Sign-in progress shows a percentage. Requests that do not complete within 30 seconds show a timeout message.
 
 ## Security notes
 
 - Password policy is enforced on the server; passwords use per-account salts and PBKDF2-HMAC-SHA-512.
 - Sessions use random, opaque, HTTP-only, same-site cookies with an eight-hour expiry; writes require a CSRF token and same-origin requests.
 - SQL values use prepared statements. Login failures are rate-limited. Role permissions are checked in the API, not only in the interface.
+- Administrators cannot delete user accounts or change their passwords. They can edit profile details and delete account-creation history records only.
 - Password recovery and account deletion codes are cryptographically generated, HMAC-protected, time-limited, one-use, and rate-limited. A deleted customer's past orders are retained with anonymized account details.
 - The administrator access code is read only from `ADMIN_ACCESS_CODE`; never expose it in browser code.

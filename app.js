@@ -8,21 +8,37 @@ const state = {
   authMode: 'login',
   authRole: 'customer',
   authNoticeType: '',
-  recovery: { username: '', email: '' },
+  recovery: { email: '' },
   pendingVerification: { username: '', email: '' },
   deletionCodeRequested: false,
   modal: null,
   cart: new Map(),
   productCache: [],
+  categoryCache: [],
   customerCache: [],
   supplierCache: [],
   searchTimer: null,
+  searching: false,
   clockTimer: null
 };
+try {
+  state.loginAttempted = localStorage.getItem('northstar-login-seen') === 'true';
+} catch {
+  state.loginAttempted = false;
+}
+
+try {
+  if (localStorage.getItem('northstar-theme') === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+  }
+} catch {
+  // The interface remains usable when browser storage is disabled.
+}
 
 const navItems = [
   { id: 'dashboard', label: 'Overview', glyph: '◈', roles: ['admin', 'customer'] },
   { id: 'products', label: 'Products', glyph: '◇', roles: ['admin', 'customer'] },
+  { id: 'categories', label: 'Categories', glyph: '▤', roles: ['admin'] },
   { id: 'inventory', label: 'Inventory', glyph: '▦', roles: ['admin'] },
   { id: 'orders', label: 'Orders', glyph: '↗', roles: ['admin', 'customer'] },
   { id: 'tracking', label: 'Order tracking', glyph: '⌁', roles: ['admin', 'customer'] },
@@ -30,6 +46,7 @@ const navItems = [
   { id: 'analytics', label: 'Sales analytics', glyph: '▥', roles: ['admin'] },
   { id: 'admins', label: 'Administrators', glyph: '◉', roles: ['admin'] },
   { id: 'customers', label: 'Customers', glyph: '◎', roles: ['admin'] },
+  { id: 'account-records', label: 'Account records', glyph: '◷', roles: ['admin'] },
   { id: 'suppliers', label: 'Suppliers', glyph: '⌑', roles: ['admin'] },
   { id: 'account', label: 'Account settings', glyph: '◌', roles: ['admin', 'customer'] }
 ];
@@ -50,7 +67,7 @@ const resourceMeta = {
     fields: [
       { key: 'sku', label: 'SKU', required: true },
       { key: 'name', label: 'Product name', required: true },
-      { key: 'category', label: 'Category', required: true },
+      { key: 'category', label: 'Category', type: 'select', options: 'categories', required: true },
       { key: 'price', label: 'Unit price (MYR)', type: 'number', min: '0', step: '0.01', required: true },
       { key: 'description', label: 'Description', type: 'textarea', full: true },
       { key: 'image_url', label: 'Product image URL', type: 'url', full: true },
@@ -80,7 +97,7 @@ const resourceMeta = {
     title: 'Administrator accounts',
     singular: 'administrator',
     eyebrow: 'FR4 · Access control',
-    description: 'Manage staff accounts with access to the operations workspace.',
+    description: 'Manage staff profile details. Account passwords and account deletion remain under each user’s control.',
     columns: [
       { key: 'display_name', label: 'Administrator', secondary: 'username' },
       { key: 'email', label: 'Email', fallback: '—' },
@@ -92,15 +109,14 @@ const resourceMeta = {
       { key: 'email', label: 'Email address', type: 'email', required: true },
       { key: 'password', label: 'Password', type: 'password', createOnly: true, hint: 'At least 8 characters, including lowercase, uppercase, a number, and a special character.' },
       { key: 'confirm_password', label: 'Confirm password', type: 'password', createOnly: true, required: true, hint: 'Enter the same password again.' },
-      { key: 'access_code', label: 'Administrator access code', type: 'password', createOnly: true },
-      { key: 'password', label: 'New password (optional)', type: 'password', editOnly: true, hint: 'Leave blank to keep the current password.' }
+      { key: 'access_code', label: 'Administrator access code', type: 'password', createOnly: true }
     ]
   },
   customers: {
     title: 'Customer directory',
     singular: 'customer',
     eyebrow: 'FR5 · Customer accounts',
-    description: 'Review and maintain customer profiles and ordering accounts.',
+    description: 'Review and maintain customer profile details. Passwords and account deletion remain under each user’s control.',
     columns: [
       { key: 'display_name', label: 'Customer', secondary: 'username' },
       { key: 'email', label: 'Email', fallback: '—' },
@@ -111,9 +127,21 @@ const resourceMeta = {
       { key: 'username', label: 'Username', required: true, maxLength: 24, hint: 'Must be unique, up to 24 characters. Use letters, numbers, periods, hyphens, or underscores.' },
       { key: 'email', label: 'Email address', type: 'email', required: true },
       { key: 'password', label: 'Password', type: 'password', createOnly: true, hint: 'At least 8 characters, including lowercase, uppercase, a number, and a special character.' },
-      { key: 'confirm_password', label: 'Confirm password', type: 'password', createOnly: true, required: true, hint: 'Enter the same password again.' },
-      { key: 'password', label: 'New password (optional)', type: 'password', editOnly: true, hint: 'Leave blank to keep the current password.' }
+      { key: 'confirm_password', label: 'Confirm password', type: 'password', createOnly: true, required: true, hint: 'Enter the same password again.' }
     ]
+  },
+  'account-records': {
+    title: 'Account creation records',
+    singular: 'account creation record',
+    eyebrow: 'FR4 · FR5 · Account history',
+    description: 'Review when accounts were created. Deleting a record does not delete or change the account.',
+    canCreate: false,
+    columns: [
+      { key: 'username', label: 'Account username' },
+      { key: 'role', label: 'Account type', format: 'role' },
+      { key: 'account_created_at', label: 'Created', format: 'date' }
+    ],
+    fields: []
   },
   suppliers: {
     title: 'Supplier directory',
@@ -135,6 +163,19 @@ const resourceMeta = {
       { key: 'address', label: 'Address', type: 'textarea', full: true }
     ]
   },
+  categories: {
+    title: 'Category management',
+    singular: 'category',
+    eyebrow: 'FR1 · Catalogue organization',
+    description: 'Create and maintain the categories used to organize products.',
+    columns: [
+      { key: 'name', label: 'Category' },
+      { key: 'created_at', label: 'Created', format: 'date' }
+    ],
+    fields: [
+      { key: 'name', label: 'Category name', required: true, maxLength: 80 }
+    ]
+  },
   promos: {
     title: 'Discounts & promo codes',
     singular: 'promotion',
@@ -143,6 +184,7 @@ const resourceMeta = {
     columns: [
       { key: 'code', label: 'Code' },
       { key: 'discount_type', label: 'Offer', format: 'discount' },
+      { key: 'minimum_spend', label: 'Minimum spend', format: 'money' },
       { key: 'uses', label: 'Uses', secondary: 'usage_limit' },
       { key: 'expires_at', label: 'Expires', format: 'date' },
       { key: 'active', label: 'Status', format: 'active' }
@@ -151,6 +193,7 @@ const resourceMeta = {
       { key: 'code', label: 'Promo code', required: true },
       { key: 'discount_type', label: 'Discount type', type: 'select', choices: [['percent', 'Percentage'], ['fixed', 'Fixed amount']] },
       { key: 'discount_value', label: 'Discount value', type: 'number', min: '0', step: '0.01', required: true },
+      { key: 'minimum_spend', label: 'Minimum spend (MYR)', type: 'number', min: '0', step: '0.01', hint: 'Leave at 0 for no minimum spend.' },
       { key: 'starts_at', label: 'Starts at', type: 'date' },
       { key: 'expires_at', label: 'Expires at', type: 'date' },
       { key: 'usage_limit', label: 'Use limit (optional)', type: 'number', min: '1', step: '1' },
@@ -169,6 +212,130 @@ function escapeHtml(value) {
 
 function money(value) {
   return currency.format(Number(value) || 0);
+}
+
+function themeToggleMarkup(extraClass = '') {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  return `<button class="theme-toggle ${extraClass}" type="button" data-action="toggle-theme" aria-pressed="${isDark}" aria-label="Switch to ${isDark ? 'light' : 'dark'} mode">${isDark ? '☼ Light mode' : '☾ Dark mode'}</button>`;
+}
+
+function applyTheme(theme) {
+  const isDark = theme === 'dark';
+  document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.content = isDark ? '#14202a' : '#eaf4fb';
+  document.querySelectorAll('[data-action="toggle-theme"]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(isDark));
+    button.setAttribute('aria-label', `Switch to ${isDark ? 'light' : 'dark'} mode`);
+    button.textContent = isDark ? '☼ Light mode' : '☾ Dark mode';
+  });
+  try {
+    localStorage.setItem('northstar-theme', isDark ? 'dark' : 'light');
+  } catch {
+    showToast('Theme changed for this session, but browser storage could not save your preference.', 'error');
+  }
+}
+
+let loadingTimer = null;
+let loadingProgressTimer = null;
+function showLoading(message) {
+  const overlay = document.getElementById('loading-overlay');
+  const label = document.getElementById('loading-message');
+  if (!overlay || !label) return;
+  label.textContent = message;
+  overlay.hidden = false;
+  const progress = document.getElementById('loading-percentage');
+  const track = overlay.querySelector('.loading-track span');
+  const isLogin = message === 'Checking secure credentials';
+  if (progress) {
+    progress.hidden = !isLogin;
+    progress.textContent = isLogin ? '0%' : '';
+  }
+  if (track) {
+    track.classList.toggle('loading-track-percentage', isLogin);
+    track.style.width = isLogin ? '0%' : '';
+  }
+  document.body.setAttribute('aria-busy', 'true');
+}
+
+function hideLoading() {
+  const overlay = document.getElementById('loading-overlay');
+  if (overlay) overlay.hidden = true;
+  window.clearInterval(loadingProgressTimer);
+  loadingProgressTimer = null;
+  document.body.removeAttribute('aria-busy');
+}
+
+async function withLoading(task, message) {
+  loadingTimer = window.setTimeout(() => showLoading(message), 180);
+  let progress = 0;
+  if (message === 'Checking secure credentials') {
+    window.clearTimeout(loadingTimer);
+    loadingTimer = window.setTimeout(() => {
+      showLoading(message);
+      loadingProgressTimer = window.setInterval(() => {
+        progress = Math.min(progress + Math.ceil(Math.random() * 8), 94);
+        const label = document.getElementById('loading-percentage');
+        const track = document.querySelector('.loading-track span');
+        if (label) label.textContent = `${progress}%`;
+        if (track) track.style.width = `${progress}%`;
+      }, 120);
+    }, 180);
+  }
+  try {
+    const result = await task();
+    if (message === 'Checking secure credentials' && loadingProgressTimer) {
+      window.clearInterval(loadingProgressTimer);
+      loadingProgressTimer = null;
+      const label = document.getElementById('loading-percentage');
+      const track = document.querySelector('.loading-track span');
+      if (label) label.textContent = '100%';
+      if (track) track.style.width = '100%';
+      await new Promise((resolve) => window.setTimeout(resolve, 120));
+    }
+    return result;
+  } finally {
+    window.clearTimeout(loadingTimer);
+    loadingTimer = null;
+    hideLoading();
+  }
+}
+
+function loadingMessageFor(target, eventType) {
+  if (eventType === 'submit') {
+    const form = target.closest('form[data-form]');
+    const formMessages = {
+      auth: state.authMode === 'login' ? 'Checking secure credentials' : 'Creating your account',
+      'auth-verify-email': 'Verifying your email address',
+      'auth-forgot': 'Sending your recovery code',
+      'auth-reset': 'Updating your password',
+      'account-delete': 'Verifying your code and processing account deletion',
+      'account-password': 'Updating your account security',
+      'account-profile': 'Saving your account details',
+      resource: 'Saving workspace changes',
+      order: 'Placing your order',
+      status: 'Updating order status',
+      delete: 'Removing this record',
+      'delete-order': 'Removing this order',
+      tracking: 'Checking order tracking details'
+    };
+    return formMessages[form?.dataset.form] || 'Connecting to the secure workspace';
+  }
+  const action = target.closest('[data-action]')?.dataset.action;
+  const actionMessages = {
+    'request-deletion-code': 'Sending your account deletion verification code',
+    'resend-verification': 'Sending a new verification code',
+    logout: 'Securely signing out',
+    refresh: 'Refreshing workspace data',
+    track: 'Checking order tracking details',
+    create: 'Preparing the new record',
+    edit: 'Loading record details',
+    'create-order': 'Preparing your order',
+    checkout: 'Preparing checkout',
+    'edit-status': 'Loading order details',
+    'cancel-order': 'Updating your order'
+  };
+  return actionMessages[action] || 'Connecting to the secure workspace';
 }
 
 function barHeightClass(value, maximum) {
@@ -244,12 +411,25 @@ async function api(path, options = {}) {
   const headers = { Accept: 'application/json' };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (!['GET', 'HEAD'].includes(method) && state.csrfToken) headers['X-CSRF-Token'] = state.csrfToken;
-  const response = await fetch(`./api/${path}`, {
-    method,
-    headers,
-    credentials: 'same-origin',
-    body: options.body === undefined ? undefined : JSON.stringify(options.body)
-  });
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 30000);
+  let response;
+  try {
+    response = await fetch(`./api/${path}`, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      throw new Error('The request timed out. Check your connection and try again.');
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
   let payload = {};
   try {
     payload = await response.json();
@@ -260,7 +440,9 @@ async function api(path, options = {}) {
     const message = payload.error || (response.status === 404
       ? 'The JavaScript API is not running. Start the app with npm run dev.'
       : `Request failed (${response.status}).`);
-    throw new Error(message);
+    const error = new Error(message);
+    error.payload = payload;
+    throw error;
   }
   return payload;
 }
@@ -278,28 +460,28 @@ function passwordInputMarkup(id, name, autocomplete, attributes = '') {
     : name === 'access_code' ? 'administrator access code' : 'password';
   return `<div class="password-input-wrap">
     <input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" ${attributes}>
-    <button class="password-toggle" type="button" data-action="toggle-password" data-target="${id}" data-label="${label}" aria-label="Show ${label}" aria-pressed="false">Show</button>
+    <button class="password-toggle" type="button" data-password-target="${id}" data-label="${label}" aria-label="Press and hold to show ${label}" aria-pressed="false">
+      <svg class="password-eye password-eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c2.2-3.2 5.2-4.8 9-4.8 3.8 0 6.8 1.6 9 4.8M4 16.5l2.2-2.1M9 18l1-2.8M15 18l-1-2.8M20 16.5l-2.2-2.1"/></svg>
+      <svg class="password-eye password-eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+    </button>
   </div>`;
 }
 
 function renderAuth(message = '') {
   stopClock();
-  const recovering = ['forgot', 'reset', 'resend-verification', 'verify-email'].includes(state.authMode);
-  const title = state.authMode === 'login' ? 'Welcome back.'
+  const recovering = ['forgot', 'reset', 'verify-email'].includes(state.authMode);
+  const title = state.authMode === 'login' ? (state.loginAttempted ? 'Welcome back.' : 'Welcome to Northstar Tech Accessories.')
     : state.authMode === 'register' ? 'Create your account.'
       : state.authMode === 'forgot' ? 'Recover your account.'
-        : state.authMode === 'resend-verification' ? 'Verify your email address.'
-          : state.authMode === 'verify-email' ? 'Check your inbox.'
-            : 'Choose a new password.';
+        : state.authMode === 'verify-email' ? 'Check your inbox.'
+          : 'Choose a new password.';
   const description = state.authMode === 'login'
     ? 'Sign in to browse the catalogue or open your operations console.'
     : state.authMode === 'register'
       ? 'Create a customer account or register an administrator with an access code. Verify your email before signing in.'
       : state.authMode === 'forgot'
-        ? 'Enter the username and email on your account. If they match, we will send a one-time code.'
-        : state.authMode === 'resend-verification'
-          ? 'Enter the username and email you used to sign up. We will send a new code if the account still needs verification.'
-          : state.authMode === 'verify-email'
+        ? 'Enter the email address on your account. If it matches, we will send a one-time code.'
+        : state.authMode === 'verify-email'
             ? `Enter the six-character code sent to ${escapeHtml(state.pendingVerification.email)}. It expires in 10 minutes.`
             : 'Enter the six-character code sent to your registered email address.';
   const authFields = state.authMode === 'register'
@@ -321,38 +503,32 @@ function renderAuth(message = '') {
       ? `<div class="field"><label for="auth-username">Username</label><input id="auth-username" name="username" maxlength="24" autocomplete="username" required></div>
          <div class="field"><label for="auth-password">Password</label>${passwordInputMarkup('auth-password', 'password', 'current-password', 'required')}</div>`
       : state.authMode === 'forgot'
-        ? `<div class="field"><label for="recovery-username">Username</label><input id="recovery-username" name="username" maxlength="24" autocomplete="username" required></div>
-           <div class="field"><label for="recovery-email">Email address</label><input id="recovery-email" name="email" type="email" maxlength="254" autocomplete="email" required></div>`
-        : state.authMode === 'resend-verification'
-          ? `<div class="field"><label for="verification-username">Username</label><input id="verification-username" name="username" maxlength="24" autocomplete="username" required></div>
-             <div class="field"><label for="verification-email">Email address</label><input id="verification-email" name="email" type="email" maxlength="254" autocomplete="email" required></div>`
-          : state.authMode === 'verify-email'
+        ? `<div class="field"><label for="recovery-email">Email address</label><input id="recovery-email" name="email" type="email" maxlength="254" autocomplete="email" required></div>`
+        : state.authMode === 'verify-email'
             ? `<input type="hidden" name="username" value="${escapeHtml(state.pendingVerification.username)}">
                <input type="hidden" name="email" value="${escapeHtml(state.pendingVerification.email)}">
                <div class="field"><label for="verification-code">Verification code</label><input id="verification-code" name="code" minlength="6" maxlength="6" pattern="[A-Za-z0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required></div>`
-            : `<input type="hidden" name="username" value="${escapeHtml(state.recovery.username)}">
-               <input type="hidden" name="email" value="${escapeHtml(state.recovery.email)}">
+            : `<input type="hidden" name="email" value="${escapeHtml(state.recovery.email)}">
                <div class="field"><label for="recovery-code">One-time code</label><input id="recovery-code" name="code" minlength="6" maxlength="6" autocomplete="one-time-code" required></div>
-               <div class="field"><label for="recovery-password">New password</label><input id="recovery-password" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
-               <p class="password-hint">Use at least 8 characters, including one lowercase letter, one uppercase letter, one number, and one special character.</p>`;
+               <div class="field"><label for="recovery-password">New password</label>${passwordInputMarkup('recovery-password', 'password', 'new-password', 'minlength="8" required')}</div>
+               <p class="password-hint">Use at least 8 characters, including one lowercase letter, one uppercase letter, one number, and one special character.</p>
+               <div class="field"><label for="recovery-confirm-password">Confirm new password</label>${passwordInputMarkup('recovery-confirm-password', 'confirm_password', 'new-password', 'required')}</div>`;
   const formType = state.authMode === 'forgot' ? 'auth-forgot'
     : state.authMode === 'reset' ? 'auth-reset'
-      : state.authMode === 'resend-verification' ? 'auth-resend-verification'
         : state.authMode === 'verify-email' ? 'auth-verify-email' : 'auth';
   const submitLabel = state.authMode === 'login' ? 'Sign in to workspace'
     : state.authMode === 'register' ? 'Create account'
       : state.authMode === 'forgot' ? 'Send recovery code'
         : state.authMode === 'reset' ? 'Reset password'
-          : state.authMode === 'resend-verification' ? 'Send verification code'
             : state.authMode === 'verify-email' ? 'Verify and continue' : 'Continue';
   const authActions = state.authMode === 'login'
-    ? '<button class="text-button" type="button" data-action="forgot-password">Forgot your password?</button><button class="text-button" type="button" data-action="verify-email">Resend verification email</button>'
+    ? '<button class="text-button" type="button" data-action="forgot-password">Forgot your password?</button>'
     : state.authMode === 'verify-email'
       ? '<button class="text-button" type="button" data-action="resend-verification">Resend verification code</button><button class="text-button" type="button" data-action="auth-recovery-back">Back to sign in</button>'
       : '<button class="text-button" type="button" data-action="auth-recovery-back">Back to sign in</button>';
   root.innerHTML = `<section class="auth-layout">
     <div class="auth-card">
-      ${brandMarkup()}
+      <div class="auth-card-tools">${brandMarkup()}${themeToggleMarkup()}</div>
       <p class="auth-eyebrow">Commerce operations · Secure workspace</p>
       <h1>${title}</h1>
       <p class="auth-description">${description}</p>
@@ -434,7 +610,7 @@ function renderShell() {
           <button class="mobile-menu" type="button" data-action="toggle-menu" aria-label="Open navigation">☰</button>
           <div><div class="topbar-context">NORTHSTAR · FIELD OPERATIONS</div><div class="topbar-title">${state.user.role === 'admin' ? 'Operations console' : 'Customer workspace'}</div></div>
         </div>
-        <div class="system-status"><span class="status-light"></span> Secure session <span aria-hidden="true">·</span> <time id="live-clock" aria-label="Current local time"></time></div>
+        <div class="topbar-actions">${themeToggleMarkup()}<div class="system-status"><span class="status-light"></span> Secure session <span aria-hidden="true">·</span> <time id="live-clock" aria-label="Current local time"></time></div></div>
       </header>
       <div id="page-content" class="page-content" aria-live="polite"></div>
     </section>
@@ -521,14 +697,19 @@ async function renderDashboard() {
 
 function productCard(product, compact = false) {
   const glyphs = { Power: 'ϟ', Audio: '♫', Cables: '⌁', Adapters: '⊞', Cases: '◇' };
-  return `<article class="product-card">
+  const stock = Number(product.stock ?? 0);
+  const threshold = Number(product.low_stock_threshold ?? 5);
+  const outOfStock = stock <= 0;
+  const lowStock = !outOfStock && stock <= threshold;
+  return `<article class="product-card ${outOfStock ? 'is-out-of-stock' : ''}">
     <div class="product-art" aria-hidden="true"><span class="product-glyph">${escapeHtml(glyphs[product.category] || '◇')}</span></div>
     <div class="product-category">${escapeHtml(product.category)}</div>
     <h3 class="product-title">${escapeHtml(product.name)}</h3>
     <p class="product-description">${escapeHtml(product.description || 'Reliable everyday technology, selected for your setup.')}</p>
+    <div class="product-stock ${lowStock || outOfStock ? 'stock-low' : 'stock-ok'}">${outOfStock ? 'Out of stock' : lowStock ? `Only ${escapeHtml(stock)} amount left!` : `${escapeHtml(stock)} in stock`}</div>
     <div class="product-bottom"><div><div class="product-price">${escapeHtml(money(product.price))}</div><div class="product-sku">${escapeHtml(product.sku)}</div></div>
       ${state.user.role === 'customer'
-        ? `<button type="button" class="button ${compact ? 'button-secondary' : 'button-primary'} button-small" data-action="add-cart" data-id="${escapeHtml(product.id)}">Add to ${compact ? 'cart' : 'order'}</button>`
+        ? `<button type="button" class="button ${compact ? 'button-secondary' : 'button-primary'} button-small" data-action="add-cart" data-id="${escapeHtml(product.id)}" ${outOfStock ? 'disabled' : ''}>${outOfStock ? 'Unavailable' : `Add to ${compact ? 'cart' : 'order'}`}</button>`
         : `<span class="field-hint">Stock managed in Inventory</span>`}
     </div>
   </article>`;
@@ -582,6 +763,7 @@ function renderTable(resource, rows, columns, stockByProduct = new Map()) {
       }
       if (column.format === 'money') raw = money(raw);
       if (column.format === 'date') raw = dateLabel(raw);
+      if (column.format === 'role') raw = raw === 'admin' ? 'Administrator' : 'Customer';
       if (column.format === 'stock') {
         const low = resource === 'inventory'
           ? Number(row.quantity) <= Number(row.low_stock_threshold)
@@ -604,8 +786,9 @@ function renderTable(resource, rows, columns, stockByProduct = new Map()) {
       }
       return `<td>${escapeHtml(raw || column.fallback || '—')}</td>`;
     }).join('');
+    const userResource = ['admins', 'customers'].includes(resource);
     const actions = isAdmin
-      ? `<td><div class="table-actions"><button class="button button-secondary button-small" type="button" data-action="edit" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Edit</button><button class="button button-danger button-small" type="button" data-action="delete" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Delete</button></div></td>`
+      ? `<td><div class="table-actions">${resource !== 'account-records' ? `<button class="button button-secondary button-small" type="button" data-action="edit" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Edit</button>` : ''}${!userResource ? `<button class="button button-danger button-small" type="button" data-action="delete" data-resource="${resource}" data-id="${escapeHtml(row.id)}">Delete</button>` : ''}</div></td>`
       : '';
     return `<tr>${cells}${actions}</tr>`;
   }).join('');
@@ -616,14 +799,14 @@ async function renderResource(resource) {
   const meta = resourceMeta[resource];
   const target = document.getElementById('page-content');
   if (!meta) return renderNotFound();
-  const headingActions = `<button class="button button-primary" type="button" data-action="create" data-resource="${resource}">＋ Add ${escapeHtml(meta.singular)}</button>`;
+  const headingActions = meta.canCreate === false ? '' : `<button class="button button-primary" type="button" data-action="create" data-resource="${resource}">＋ Add ${escapeHtml(meta.singular)}</button>`;
   const rows = await api(`${resource}?q=${encodeURIComponent(searchValue())}`);
   if (resource === 'inventory') state.productCache = await api('products');
   if (resource === 'inventory') state.supplierCache = await api('suppliers');
   if (resource === 'customers') state.customerCache = rows;
   target.innerHTML = `${pageHeading(meta.eyebrow, meta.title, meta.description, headingActions)}
     <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" value="${escapeHtml(searchValue())}" placeholder="Search ${escapeHtml(meta.title.toLowerCase())}" aria-label="Search ${escapeHtml(meta.title.toLowerCase())}"></label><span class="result-count">${rows.length} records</span></div>
-    ${rows.length ? renderTable(resource, rows, meta.columns) : emptyState(`No ${meta.singular} records`, `Create a ${meta.singular} or adjust your search.`, `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`)}`;
+    ${rows.length ? renderTable(resource, rows, meta.columns) : emptyState(`No ${meta.singular} records`, meta.canCreate === false ? 'No account creation records match your search.' : `Create a ${meta.singular} or adjust your search.`, meta.canCreate === false ? '' : `<button class="button button-primary button-small" type="button" data-action="create" data-resource="${resource}">Add ${escapeHtml(meta.singular)}</button>`)}`;
 }
 
 async function renderOrders() {
@@ -753,7 +936,8 @@ async function loadView() {
   if (!nav.some((item) => item.id === state.view)) state.view = 'dashboard';
   renderShell();
   const target = document.getElementById('page-content');
-  target.innerHTML = `<div class="panel panel-body" aria-label="Loading ${escapeHtml(currentTitle())}"><div class="skeleton skeleton-short"></div><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-panel"></div></div>`;
+  const refocusSearch = state.searching && document.activeElement?.id === 'search-input';
+  if (!state.searching) target.innerHTML = `<div class="panel panel-body" aria-label="Loading ${escapeHtml(currentTitle())}"><div class="skeleton skeleton-short"></div><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-panel"></div></div>`;
   try {
     if (state.view === 'dashboard') return await renderDashboard();
     if (state.view === 'products') return await renderProducts();
@@ -765,6 +949,11 @@ async function loadView() {
     renderNotFound();
   } catch (error) {
     target.innerHTML = `<div class="notice error" role="alert">${escapeHtml(error.message)}</div><button class="button button-secondary" type="button" data-action="refresh">Try again</button>`;
+  } finally {
+    if (state.searching) {
+      state.searching = false;
+      if (refocusSearch) document.getElementById('search-input')?.focus();
+    }
   }
 }
 
@@ -784,10 +973,15 @@ function fieldMarkup(field, value, mode) {
   if (type === 'select') {
     const choices = field.options === 'products'
       ? state.productCache.map((product) => [product.id, `${product.name} · ${product.sku}`])
+      : field.options === 'categories'
+        ? state.categoryCache.map((category) => [category.name, category.name])
       : field.options === 'suppliers'
         ? [['', 'Unassigned'], ...state.supplierCache.map((supplier) => [supplier.id, supplier.name])]
         : field.choices || [];
-    return `<div class="field ${full}"><label for="${id}">${escapeHtml(field.label)}</label><select id="${id}" name="${field.key}" ${required}>${field.optional ? '<option value="">Unassigned</option>' : ''}${choices.map(([choice, label]) => `<option value="${escapeHtml(choice)}" ${String(escapedValue) === String(choice) ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>${hint}</div>`;
+    const placeholder = field.options === 'categories'
+      ? '<option value="">Choose a category</option>'
+      : field.optional ? '<option value="">Unassigned</option>' : '';
+    return `<div class="field ${full}"><label for="${id}">${escapeHtml(field.label)}</label><select id="${id}" name="${field.key}" ${required}>${placeholder}${choices.map(([choice, label]) => `<option value="${escapeHtml(choice)}" ${String(escapedValue) === String(choice) ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>${hint}</div>`;
   }
   if (type === 'textarea') return `<div class="field ${full}"><label for="${id}">${escapeHtml(field.label)}</label><textarea id="${id}" name="${field.key}" maxlength="${field.key === 'description' ? 2000 : 255}" ${required}>${escapeHtml(escapedValue)}</textarea>${hint}</div>`;
   if (type === 'password') {
@@ -804,6 +998,7 @@ async function openResourceModal(resource, id = '') {
   if (resource === 'inventory') {
     [state.productCache, state.supplierCache] = await Promise.all([api('products'), api('suppliers')]);
   }
+  if (resource === 'products') state.categoryCache = await api('categories');
   const mode = id ? 'edit' : 'create';
   const fields = meta.fields.map((field) => fieldMarkup(field, record[field.key], mode)).filter(Boolean).join('');
   showModal(`<div class="modal-header"><div><div class="eyebrow">${id ? 'Update record' : 'New record'}</div><h2>${id ? 'Edit' : 'Add'} ${escapeHtml(meta.singular)}</h2></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close dialog">×</button></div>
@@ -854,7 +1049,7 @@ async function openOrderModal(cartMode = false) {
 
 function orderLineMarkup(products, productId = '', quantity = 1) {
   return `<div class="order-line">
-    <div class="field"><label>Product</label><select class="order-product-select" required><option value="">Choose a product</option>${products.map((product) => `<option value="${escapeHtml(product.id)}" ${productId === product.id ? 'selected' : ''}>${escapeHtml(product.name)} · ${escapeHtml(money(product.price))}</option>`).join('')}</select></div>
+    <div class="field"><label>Product</label><select class="order-product-select" required><option value="">Choose a product</option>${products.map((product) => `<option value="${escapeHtml(product.id)}" ${productId === product.id ? 'selected' : ''} ${Number(product.stock) <= 0 ? 'disabled' : ''}>${escapeHtml(product.name)} · ${escapeHtml(money(product.price))}${Number(product.stock) <= 0 ? ' · Out of stock' : ` · ${escapeHtml(product.stock)} in stock`}</option>`).join('')}</select></div>
     <div class="field"><label>Quantity</label><input class="order-quantity" type="number" min="1" max="100" step="1" value="${escapeHtml(quantity)}" required></div>
     <button class="order-line-remove" type="button" data-action="remove-order-line" aria-label="Remove item">×</button>
   </div>`;
@@ -890,8 +1085,9 @@ async function openStatusModal(orderId, status) {
 
 function confirmDelete(resource, id) {
   const meta = resourceMeta[resource];
+  const accountRecord = resource === 'account-records';
   showModal(`<div class="modal-header"><div><div class="eyebrow">Confirm deletion</div><h2>Delete this ${escapeHtml(meta.singular)}?</h2></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close dialog">×</button></div>
-    <div class="modal-body"><p class="confirm-copy">This change cannot be undone. Records referenced by existing orders may be protected from deletion.</p><form data-form="delete" data-resource="${resource}" data-id="${escapeHtml(id)}"><div class="modal-footer"><button class="button button-secondary" type="button" data-action="close-modal">Keep record</button><button class="button button-danger" type="submit">Delete ${escapeHtml(meta.singular)}</button></div></form></div>`);
+    <div class="modal-body"><p class="confirm-copy">${accountRecord ? 'Only this account creation history entry will be removed. The user account, sign-in access, and all other data will remain unchanged.' : 'This change cannot be undone. Records referenced by existing orders may be protected from deletion.'}</p><form data-form="delete" data-resource="${resource}" data-id="${escapeHtml(id)}"><div class="modal-footer"><button class="button button-secondary" type="button" data-action="close-modal">Keep record</button><button class="button button-danger" type="submit">Delete ${escapeHtml(meta.singular)}</button></div></form></div>`);
 }
 
 function confirmDeleteOrder(id) {
@@ -904,6 +1100,8 @@ async function handleClick(event) {
   if (viewButton) {
     state.view = viewButton.dataset.view;
     searchText = '';
+    window.clearTimeout(state.searchTimer);
+    state.searching = false;
     document.getElementById('sidebar')?.classList.remove('is-open');
     await loadView();
     return;
@@ -920,23 +1118,14 @@ async function handleClick(event) {
   const action = button.dataset.action;
   try {
     if (action === 'toggle-menu') document.getElementById('sidebar')?.classList.toggle('is-open');
-    if (action === 'toggle-password') {
-      const input = document.getElementById(button.dataset.target);
-      if (!input) return;
-      const visible = input.type === 'password';
-      input.type = visible ? 'text' : 'password';
-      button.textContent = visible ? 'Hide' : 'Show';
-      button.setAttribute('aria-label', `${visible ? 'Hide' : 'Show'} ${button.dataset.label}`);
-      button.setAttribute('aria-pressed', String(visible));
+    if (action === 'toggle-theme') {
+      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
       return;
     }
     if (action === 'forgot-password') {
+      state.loginAttempted = true;
+      try { localStorage.setItem('northstar-login-seen', 'true'); } catch {}
       state.authMode = 'forgot';
-      state.authNoticeType = '';
-      renderAuth();
-    }
-    if (action === 'verify-email') {
-      state.authMode = 'resend-verification';
       state.authNoticeType = '';
       renderAuth();
     }
@@ -1049,9 +1238,14 @@ async function handleSubmit(event) {
     if (form.dataset.form === 'auth') {
       const mode = state.authMode;
       const endpoint = mode === 'login' ? 'auth/login' : 'auth/register';
-      if (mode === 'login' && submitButton) submitButton.textContent = 'Signing in...';
+      if (mode === 'login') {
+        state.loginAttempted = true;
+        try { localStorage.setItem('northstar-login-seen', 'true'); } catch {}
+        if (submitButton) submitButton.textContent = 'Signing in...';
+      }
       if (mode === 'register') {
         if (values.password !== values.confirm_password) {
+          markInvalidField(form.elements.namedItem('confirm_password'));
           showToast('Passwords do not match.', 'error');
           form.elements.namedItem('confirm_password').focus();
           return;
@@ -1077,14 +1271,6 @@ async function handleSubmit(event) {
       showToast(`Welcome${state.user.display_name ? `, ${state.user.display_name}` : ''}.`);
       return;
     }
-    if (form.dataset.form === 'auth-resend-verification') {
-      const result = await api('auth/request-email-verification', { method: 'POST', body: values });
-      state.pendingVerification = { username: values.username, email: values.email };
-      state.authMode = 'verify-email';
-      state.authNoticeType = 'success';
-      renderAuth(result.message);
-      return;
-    }
     if (form.dataset.form === 'auth-verify-email') {
       const result = await api('auth/verify-email', { method: 'POST', body: values });
       await animateAuthExit();
@@ -1099,7 +1285,7 @@ async function handleSubmit(event) {
       return;
     }
     if (form.dataset.form === 'auth-forgot') {
-      state.recovery = { username: values.username, email: values.email };
+      state.recovery = { email: values.email };
       const result = await api('auth/request-password-reset', { method: 'POST', body: state.recovery });
       state.authMode = 'reset';
       state.authNoticeType = 'success';
@@ -1107,6 +1293,10 @@ async function handleSubmit(event) {
       return;
     }
     if (form.dataset.form === 'auth-reset') {
+      if (values.password !== values.confirm_password) {
+        markInvalidField(form.elements.namedItem('confirm_password'));
+        throw new Error('Passwords do not match.');
+      }
       const result = await api('auth/reset-password', { method: 'POST', body: values });
       state.authMode = 'login';
       state.authNoticeType = 'success';
@@ -1122,6 +1312,10 @@ async function handleSubmit(event) {
       return;
     }
     if (form.dataset.form === 'account-password') {
+      if (values.new_password !== values.confirm_password) {
+        markInvalidField(form.elements.namedItem('confirm_password'));
+        throw new Error('Passwords do not match.');
+      }
       const result = await api('auth/change-password', { method: 'POST', body: values });
       state.user = result.user;
       state.csrfToken = result.csrfToken;
@@ -1158,7 +1352,7 @@ async function handleSubmit(event) {
       }
       await api(id ? `${resource}/${encodeURIComponent(id)}` : resource, { method: id ? 'PUT' : 'POST', body });
       closeModal();
-      showToast(`${resourceMeta[resource].singular[0].toUpperCase()}${resourceMeta[resource].singular.slice(1)} ${id ? 'updated' : 'created'}.`);
+      showToast(`Successfully ${id ? 'updated' : 'created'} ${resourceMeta[resource].singular}.`);
       await loadView();
       return;
     }
@@ -1216,10 +1410,70 @@ async function handleSubmit(event) {
     }
     if (form.dataset.form === 'auth') {
       if (submitButton) submitButton.textContent = state.authMode === 'login' ? 'Sign in to workspace' : 'Create account';
+      if (state.authMode === 'login') {
+        state.loginAttempted = true;
+        try { localStorage.setItem('northstar-login-seen', 'true'); } catch {}
+        if (/verify your email/i.test(error.message)) {
+          state.pendingVerification = { username: values.username, email: error.payload?.email || '' };
+          state.authMode = 'verify-email';
+          state.authNoticeType = 'error';
+          renderAuth(error.message);
+          return;
+        }
+        const heading = root.querySelector('.auth-card h1');
+        if (heading) heading.textContent = 'Welcome back.';
+      }
     }
+    if (form.dataset.form === 'order' && /promo code|minimum spend/i.test(error.message)) {
+      markInvalidField(form.elements.namedItem('promo_code'));
+      form.elements.namedItem('promo_code')?.focus();
+    }
+    markInvalidFields(form, error.message);
     showToast(error.message, 'error');
   } finally {
     if (submitButton && submitButton.isConnected) submitButton.disabled = false;
+  }
+}
+
+function markInvalidField(field) {
+  if (!field || !('classList' in field)) return;
+  field.classList.add('is-invalid');
+  field.setAttribute('aria-invalid', 'true');
+}
+
+function markInvalidFields(form, message) {
+  form.querySelectorAll(':invalid').forEach(markInvalidField);
+  const normalizedMessage = message.toLowerCase();
+  [...form.elements].forEach((field) => {
+    const name = field.name?.replace(/_/g, ' ').toLowerCase();
+    const label = field.labels?.[0]?.textContent.toLowerCase() || '';
+    if ((name && name.length > 2 && normalizedMessage.includes(name)) ||
+        (label && label.length > 2 && normalizedMessage.includes(label))) markInvalidField(field);
+  });
+  const fieldErrors = [
+    [/start date/i, 'starts_at'],
+    [/expiry date/i, 'expires_at'],
+    [/discount/i, 'discount_value'],
+    [/minimum spend/i, 'minimum_spend'],
+    [/category/i, 'category']
+  ];
+  for (const [pattern, name] of fieldErrors) {
+    if (pattern.test(message)) markInvalidField(form.elements.namedItem(name));
+  }
+  if (/type DELETE/i.test(message)) markInvalidField(form.elements.namedItem('confirmation'));
+  const stockError = message.match(/not enough stock for (.+)\./i);
+  if (stockError) {
+    form.querySelectorAll('.order-product-select').forEach((select) => {
+      if (select.selectedOptions[0]?.textContent.toLowerCase().includes(stockError[1].toLowerCase())) {
+        markInvalidField(select);
+      }
+    });
+  }
+  if (/unique value/i.test(message)) {
+    const uniqueField = form.dataset.resource === 'categories' ? 'name'
+      : form.dataset.resource === 'products' ? 'sku'
+        : form.dataset.resource === 'promos' ? 'code' : '';
+    if (uniqueField) markInvalidField(form.elements.namedItem(uniqueField));
   }
 }
 
@@ -1230,8 +1484,12 @@ function handleInput(event) {
   }
   if (event.target.id !== 'search-input') return;
   searchText = event.target.value;
+  state.searching = true;
+  const searchBox = event.target.closest('.search-box');
+  searchBox?.classList.add('is-searching');
+  searchBox?.setAttribute('aria-busy', 'true');
   window.clearTimeout(state.searchTimer);
-  state.searchTimer = window.setTimeout(() => loadView(), 220);
+  state.searchTimer = window.setTimeout(() => { void loadView(); }, 220);
 }
 
 function handleChange(event) {
@@ -1242,14 +1500,71 @@ function handleChange(event) {
   if (event.target.matches('.order-product-select')) updateOrderEstimate();
 }
 
-document.addEventListener('click', (event) => { handleClick(event); });
-document.addEventListener('submit', (event) => { handleSubmit(event); });
-document.addEventListener('input', handleInput);
-document.addEventListener('change', handleChange);
+function revealPassword(button) {
+  const input = document.getElementById(button.dataset.passwordTarget);
+  if (!input) return;
+  input.type = 'text';
+  button.setAttribute('aria-pressed', 'true');
+  button.setAttribute('aria-label', `Release to hide ${button.dataset.label}`);
+}
+
+function concealPassword(button) {
+  const input = document.getElementById(button.dataset.passwordTarget);
+  if (!input) return;
+  input.type = 'password';
+  button.setAttribute('aria-pressed', 'false');
+  button.setAttribute('aria-label', `Press and hold to show ${button.dataset.label}`);
+}
+
+document.addEventListener('pointerdown', (event) => {
+  const button = event.target.closest('[data-password-target]');
+  if (!button || event.button !== 0) return;
+  event.preventDefault();
+  button.setPointerCapture?.(event.pointerId);
+  revealPassword(button);
+});
+document.addEventListener('pointerup', (event) => {
+  const button = event.target.closest('[data-password-target]') ||
+    document.querySelector('[data-password-target][aria-pressed="true"]');
+  if (button) concealPassword(button);
+});
+document.addEventListener('pointercancel', (event) => {
+  const button = event.target.closest('[data-password-target]') ||
+    document.querySelector('[data-password-target][aria-pressed="true"]');
+  if (button) concealPassword(button);
+});
 document.addEventListener('keydown', (event) => {
+  const button = event.target.closest('[data-password-target]');
+  if (button && [' ', 'Enter'].includes(event.key)) {
+    event.preventDefault();
+    revealPassword(button);
+  }
   if (event.key === 'Escape') closeModal();
   if (event.key === 'Enter' && event.target.id === 'search-input') event.preventDefault();
 });
+document.addEventListener('keyup', (event) => {
+  const button = event.target.closest('[data-password-target]');
+  if (button && [' ', 'Enter'].includes(event.key)) concealPassword(button);
+});
+window.addEventListener('blur', () => {
+  document.querySelectorAll('[data-password-target][aria-pressed="true"]').forEach(concealPassword);
+});
+document.addEventListener('click', (event) => {
+  void withLoading(() => handleClick(event), loadingMessageFor(event.target, 'click'));
+});
+document.addEventListener('submit', (event) => {
+  void withLoading(() => handleSubmit(event), loadingMessageFor(event.target, 'submit'));
+});
+document.addEventListener('input', handleInput);
+document.addEventListener('input', (event) => {
+  const field = event.target;
+  if (field.classList.contains('is-invalid') && field.validity.valid) {
+    field.classList.remove('is-invalid');
+    field.removeAttribute('aria-invalid');
+  }
+});
+document.addEventListener('invalid', (event) => markInvalidField(event.target), true);
+document.addEventListener('change', handleChange);
 document.addEventListener('click', (event) => {
   if (event.target.id === 'modal-backdrop') closeModal();
 });

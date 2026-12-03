@@ -14,8 +14,18 @@
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
   <main id="app-root" class="app-root" aria-live="polite">
-    <div class="boot-screen"><span class="boot-mark">N</span><span>INITIALIZING WORKSPACE</span></div>
+    <div class="boot-screen"><span class="boot-mark"><span>N</span></span><span>INITIALIZING WORKSPACE</span></div>
   </main>
+  <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite" aria-busy="true" hidden>
+    <div class="loading-panel">
+      <div class="loading-emblem" aria-hidden="true"><span>N</span></div>
+      <p class="loading-kicker">NORTHSTAR · SECURE CHANNEL</p>
+      <p id="loading-message" class="loading-message">Connecting to the secure workspace</p>
+      <p id="loading-percentage" class="loading-percentage" hidden>0%</p>
+      <div class="loading-track" aria-hidden="true"><span></span></div>
+      <p class="loading-footnote">Please keep this window open</p>
+    </div>
+  </div>
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>
