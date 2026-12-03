@@ -1640,8 +1640,21 @@ async function uploadProductImage(body) {
     });
     return { url: blob.url, pathname: blob.pathname };
   } catch (error) {
-    console.error('Product image upload failed:', error.name || 'unknown error');
-    fail(502, 'Image storage could not complete the upload. Check Blob configuration and try again.');
+    const errorObject = error && typeof error === 'object' ? error : {};
+    const cause = errorObject.cause && typeof errorObject.cause === 'object' ? errorObject.cause : {};
+    const token = process.env.BLOB_READ_WRITE_TOKEN || '';
+    const redactToken = (message) => token && typeof message === 'string'
+      ? message.split(token).join('[redacted]')
+      : message;
+    console.error('Product image upload failed:', JSON.stringify({
+      name: error instanceof Error ? error.name : 'unknown error',
+      message: redactToken(error instanceof Error ? error.message : 'Non-Error value thrown by Blob storage'),
+      code: typeof errorObject.code === 'string' ? errorObject.code : undefined,
+      statusCode: Number.isInteger(errorObject.statusCode) ? errorObject.statusCode : undefined,
+      causeCode: typeof cause.code === 'string' ? cause.code : undefined,
+      causeMessage: redactToken(cause instanceof Error ? cause.message : undefined)
+    }));
+    fail(502, 'Image storage rejected the upload. Verify BLOB_READ_WRITE_TOKEN is valid for a public Vercel Blob store connected to this deployment, then retry.');
   }
 }
 

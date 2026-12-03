@@ -1435,7 +1435,9 @@ async function handleSubmit(event) {
       state.authNoticeType = '';
       state.cart.clear();
       await loadView();
-      showToast(`Welcome${state.user.display_name ? `, ${state.user.display_name}` : ''}.`);
+      showToast(state.user.role === 'admin'
+        ? 'Welcome to Northstar.'
+        : `Welcome${state.user.display_name ? `, ${state.user.display_name}` : ''}.`);
       return;
     }
     if (form.dataset.form === 'auth-verify-email') {
