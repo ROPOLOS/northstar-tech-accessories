@@ -103,3 +103,14 @@ The interface includes a saved light/dark negative-color theme, click-and-hold e
 - Administrators cannot delete user accounts or change their passwords. They can edit profile details and delete account-creation history records only.
 - Password recovery and account deletion codes are cryptographically generated, HMAC-protected, time-limited, one-use, and rate-limited. A deleted customer's past orders are retained with anonymized account details.
 - The single administrator is created through a one-time server-side bootstrap, never public registration. Do not expose bootstrap credentials in browser code or source control.
+
+Demo Accounts:
+-Customer
+  username:  louistyc
+  password:  Northstar2026$
+-Staff
+  username:  jjfg123
+  password:  Ilovecats1234$
+-Administator
+  username:  NorthAD
+  password:  NSad03122036##
