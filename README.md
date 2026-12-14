@@ -109,8 +109,8 @@ Demo Accounts:
   username:  louistyc
   password:  Northstar2026$
 -Staff
-  username:  jjfg123
-  password:  Ilovecats1234$
+  username:  ruisxx
+  password:  Northstar2026#
 -Administator
   username:  NorthAD
   password:  NSad03122036##
